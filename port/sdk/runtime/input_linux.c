@@ -57,6 +57,7 @@ static const unsigned char k_xpad_axes[8] = { ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_R
 static struct {
     int fd;               // -1: not open
     int js_index;         // /dev/input/js<js_index>; -1: not open
+    int rank;             // 2: hardware pad, 1: virtual Steam Input pad
     long long next_probe; // monotonic ms
     unsigned short buttons;
     short axes[k_axis_role_count];
@@ -591,6 +592,7 @@ static void close_pad(unsigned long user)
     close(g_pads[user].fd);
     g_pads[user].fd = -1;
     g_pads[user].js_index = -1;
+    g_pads[user].rank = 0;
     reset_state(user);
     g_pads[user].next_probe = now_ms() + 2000;
 }
@@ -614,6 +616,14 @@ static int hardware_gamepad_disabled(void)
     return disabled;
 }
 
+static int any_hardware_pad_open(void)
+{
+    for (unsigned long i = 0; i < PORT_INPUT_USER_COUNT; i++)
+        if (g_pads[i].fd >= 0 && g_pads[i].rank >= 2)
+            return 1;
+    return 0;
+}
+
 // Drains pending events. Returns 0 if the device is gone.
 static int update_pad(unsigned long user)
 {
@@ -623,6 +633,7 @@ static int update_pad(unsigned long user)
         for (unsigned long i = 0; i < PORT_INPUT_USER_COUNT; i++) {
             g_pads[i].fd = -1;
             g_pads[i].js_index = -1;
+            g_pads[i].rank = 0;
             g_pads[i].ff_open_retries = 0;
             g_pads[i].ff_next_open = 0;
             pthread_mutex_init(&g_rumble[i].io_mutex, 0);
@@ -637,7 +648,7 @@ static int update_pad(unsigned long user)
     if (g_pads[user].fd < 0) {
         if (now_ms() < g_pads[user].next_probe)
             return 0;
-        int chosen_fd = -1, chosen_js = -1;
+        int chosen_fd = -1, chosen_js = -1, chosen_rank = 0;
         int fallback_fd = -1, fallback_js = -1;
         for (int js = 0; js < PORT_JS_SCAN_MAX; js++) {
             if (js_already_open(js))
@@ -651,6 +662,7 @@ static int update_pad(unsigned long user)
             if (rank >= 2) {
                 chosen_fd = fd;
                 chosen_js = js;
+                chosen_rank = rank;
                 break;
             }
             if (rank == 1 && fallback_fd < 0) {
@@ -660,9 +672,10 @@ static int update_pad(unsigned long user)
                 close(fd);
             }
         }
-        if (chosen_fd < 0 && fallback_fd >= 0) {
+        if (chosen_fd < 0 && fallback_fd >= 0 && !any_hardware_pad_open()) {
             chosen_fd = fallback_fd;
             chosen_js = fallback_js;
+            chosen_rank = 1;
             fallback_fd = -1;
         }
         if (fallback_fd >= 0)
@@ -673,6 +686,7 @@ static int update_pad(unsigned long user)
         }
         g_pads[user].fd = chosen_fd;
         g_pads[user].js_index = chosen_js;
+        g_pads[user].rank = chosen_rank;
         reset_state(user);
         build_maps(user);
         open_rumble(user, 0);
