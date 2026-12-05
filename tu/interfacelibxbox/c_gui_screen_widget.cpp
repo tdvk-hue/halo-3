@@ -8,6 +8,9 @@
 // @flags /TP /O2 /Oc
 #include "interface/controller_types.h"
  #include "interface/c_gui_screen_widget_externs.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_dynamic_splitscreen.h"
+#endif
 #include "interface/gui_screen_widget_datasources.h"
 #include "interface/c_gui_data_array_test.h"
 #include "interface/c_gui_list_widget.h"
@@ -1315,6 +1318,10 @@ extern "C" void gui_screen_widget_adjust_for_splitscreen(c_gui_screen_widget *sc
     if (window < 0 || window > 3)
         return;
     long player_count = players_get_active_user_count();
+#if !defined(_XBOX) || defined(__clang__)
+    if (player_count == 2 && dynamic_splitscreen_active() == 2)
+        return;
+#endif
     if (player_count <= 1)
         return;
     rectangle2d inset_render_bounds;

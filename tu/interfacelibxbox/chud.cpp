@@ -179,6 +179,9 @@ struct s_chud_widget_collection;
 #include "game/game_globals_interface_types.h"
 #include "game/campaign_metagame_definitions.h"
 #include "interface/chud_draw_globals.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_dynamic_splitscreen.h"
+#endif
 #include "items/weapon_interface_state_types.h"
 #include "simulation/simulation_world.h"
 #include "interface/chud/chud_navpoints.h"
@@ -976,6 +979,10 @@ extern "C" long chud_get_layout_index(long user_index)
 {
     bool widescreen = rasterizer_main_get_video_mode()->fIsWideScreen != 0;
     long player_count = players_get_active_user_count();
+#if !defined(_XBOX) || defined(__clang__)
+    if (player_count == 2 && dynamic_splitscreen_use_fullscreen_hud(user_index))
+        player_count = 1;
+#endif
     long player_index = player_get_user_from_controller(user_interface_controller_get_rumble_enabled(user_index));
     if (!widescreen) {
         if (player_count > 1) {
@@ -2814,11 +2821,22 @@ void c_chud_persistent_user_data::update_from_update_data(long user_index, c_chu
         if (!update_data->has_primary_weapons() || update_data->autoaim_target_type != -1 || !m_flags[1])
             hud_changed = true;
     }
+#if !defined(_XBOX) || defined(__clang__)
+    long new_resolution = chud_get_layout_index(user_index);
+    if (display->resolution != new_resolution)
+        hud_changed = true;
+    update_data->hud_changed = hud_changed;
+    m_flags[1] = update_data->has_primary_weapons();
+    if (display->flash_ticks > 0)
+        display->flash_ticks--;
+    display->resolution = new_resolution;
+#else
     update_data->hud_changed = hud_changed;
     m_flags[1] = update_data->has_primary_weapons();
     if (display->flash_ticks > 0)
         display->flash_ticks--;
     display->resolution = chud_get_layout_index(user_index);
+#endif
 }
 
 static __forceinline unsigned long chud_game_campaign_skulls()
@@ -4622,7 +4640,73 @@ extern "C" unsigned char chud_initialize_draw_state(long user_index, float globa
     g_chud_draw_globals.user_index = user_index;
     g_chud_draw_globals.skin_index = chud_get_user_skin_index(user_index);
     g_chud_draw_globals.resolution = persistent_user_data->resolution;
+#if !defined(_XBOX) || defined(__clang__)
+    const int ds_mode = dynamic_splitscreen_active();
+    const bool ds_living = (ds_mode != 0 && dynamic_splitscreen_is_living_user(user_index) != 0);
+    const chud_table_entry *ds_full_layout = 0;
+    if (ds_living)
+        g_chud_draw_globals.resolution = chud_get_layout_index(user_index);
+    static s_chud_curvature_info s_ds_blended_curvature;
+    if (ds_mode == 1 && ds_living)
+    {
+        long full_res = 0;
+        long half_res = 1;
+        if (!rasterizer_main_get_video_mode()->fIsWideScreen)
+        {
+            full_res = 3;
+            half_res = 5;
+        }
+        else
+        {
+            rectangle2d disp_bounds;
+            ::c_rasterizer::get_display_pixel_bounds(&disp_bounds);
+            if ((float)disp_bounds.x1 * (float)disp_bounds.x1 < (float)disp_bounds.y1 * (float)disp_bounds.y1 * 2.3703704f)
+            {
+                full_res = 2;
+                half_res = 5;
+            }
+        }
+        const chud_table_entry *a = chud_get_layout_entry(user_index, half_res);
+        const chud_table_entry *b = chud_get_layout_entry(user_index, full_res);
+        ds_full_layout = b;
+        float t = dynamic_splitscreen_get_eased();
+        if (a && b)
+        {
+            s_ds_blended_curvature = (t >= 0.5f) ? *b : *a;
+            s_ds_blended_curvature.field_of_view = a->field_of_view + (b->field_of_view - a->field_of_view) * t;
+            s_ds_blended_curvature.aspect_ratio = a->aspect_ratio + (b->aspect_ratio - a->aspect_ratio) * t;
+            s_ds_blended_curvature.depth_offset = a->depth_offset + (b->depth_offset - a->depth_offset) * t;
+            s_ds_blended_curvature.origin.x = a->origin.x + (b->origin.x - a->origin.x) * t;
+            s_ds_blended_curvature.origin.y = a->origin.y + (b->origin.y - a->origin.y) * t;
+            s_ds_blended_curvature.blip_scale = a->blip_scale + (b->blip_scale - a->blip_scale) * t;
+            s_ds_blended_curvature.blip_forward_scale = a->blip_forward_scale + (b->blip_forward_scale - a->blip_forward_scale) * t;
+            s_ds_blended_curvature.safe_bounds_scale.i = a->safe_bounds_scale.i + (b->safe_bounds_scale.i - a->safe_bounds_scale.i) * t;
+            s_ds_blended_curvature.safe_bounds_scale.j = a->safe_bounds_scale.j + (b->safe_bounds_scale.j - a->safe_bounds_scale.j) * t;
+            s_ds_blended_curvature.pixel_bounds_inset.i = a->pixel_bounds_inset.i + (b->pixel_bounds_inset.i - a->pixel_bounds_inset.i) * t;
+            s_ds_blended_curvature.pixel_bounds_inset.j = a->pixel_bounds_inset.j + (b->pixel_bounds_inset.j - a->pixel_bounds_inset.j) * t;
+            s_ds_blended_curvature.notification_vertical_offset = a->notification_vertical_offset + (b->notification_vertical_offset - a->notification_vertical_offset) * t;
+            s_ds_blended_curvature.state_left_right_vertical_offset = a->state_left_right_vertical_offset + (b->state_left_right_vertical_offset - a->state_left_right_vertical_offset) * t;
+            s_ds_blended_curvature.message_anchor_vertical_offset = a->message_anchor_vertical_offset + (b->message_anchor_vertical_offset - a->message_anchor_vertical_offset) * t;
+            s_ds_blended_curvature.state_message_vertical_offset = a->state_message_vertical_offset + (b->state_message_vertical_offset - a->state_message_vertical_offset) * t;
+            s_ds_blended_curvature.medal_width = a->medal_width + (b->medal_width - a->medal_width) * t;
+            s_ds_blended_curvature.medal_height = a->medal_height + (b->medal_height - a->medal_height) * t;
+            s_ds_blended_curvature.state_text_scale = a->state_text_scale + (b->state_text_scale - a->state_text_scale) * t;
+            s_ds_blended_curvature.message_height_scale = a->message_height_scale + (b->message_height_scale - a->message_height_scale) * t;
+            s_ds_blended_curvature.message_offset_scale = a->message_offset_scale + (b->message_offset_scale - a->message_offset_scale) * t;
+            g_chud_draw_globals.curvature_info = &s_ds_blended_curvature;
+        }
+        else
+        {
+            g_chud_draw_globals.curvature_info = chud_get_layout_entry(user_index, g_chud_draw_globals.resolution);
+        }
+    }
+    else
+    {
+        g_chud_draw_globals.curvature_info = chud_get_layout_entry(user_index, g_chud_draw_globals.resolution);
+    }
+#else
     g_chud_draw_globals.curvature_info = chud_get_layout_entry(user_index, g_chud_draw_globals.resolution);
+#endif
     g_chud_draw_globals.origin = g_chud_draw_globals.curvature_info->origin;
     g_chud_draw_globals.pixel_bounds = rasterizer_camera->window_title_safe_pixel_bounds;
 
@@ -4755,6 +4839,46 @@ extern "C" unsigned char chud_initialize_draw_state(long user_index, float globa
         g_chud_draw_globals.pixel_bounds.y1 =
             (short)((real)g_chud_draw_globals.pixel_bounds.y1 > pixel_y1 ? pixel_y1 : (real)g_chud_draw_globals.pixel_bounds.y1);
     }
+
+#if !defined(_XBOX) || defined(__clang__)
+    if (ds_mode == 1 && ds_living && ds_full_layout && ds_full_layout->virtual_width > 0 && ds_full_layout->virtual_height > 0)
+    {
+        float t = dynamic_splitscreen_get_eased();
+        if (ds_full_layout->safe_bounds_scale.i != 0.0f && ds_full_layout->safe_bounds_scale.j != 0.0f &&
+            port_config_splitscreen_symmetric_hud())
+        {
+            real margin_x = (1.0f - ds_full_layout->safe_bounds_scale.i) * 0.5f;
+            real margin_y = (1.0f - ds_full_layout->safe_bounds_scale.j) * 0.5f;
+            real vw = g_chud_draw_globals.virtual_bounds.x1 - g_chud_draw_globals.virtual_bounds.x0;
+            real vh = g_chud_draw_globals.virtual_bounds.y1 - g_chud_draw_globals.virtual_bounds.y0;
+            real clamp_x0 = vw * margin_x - (real)rasterizer_camera->window_offset.x;
+            real clamp_y0 = vh * margin_y - (real)rasterizer_camera->window_offset.y;
+            real clamp_x1 = vw * (1.0f - margin_x) - (real)rasterizer_camera->window_offset.x;
+            real clamp_y1 = vh * (1.0f - margin_y) - (real)rasterizer_camera->window_offset.y;
+            real target_x0 = (real)g_chud_draw_globals.pixel_bounds.x0 > clamp_x0 ? (real)g_chud_draw_globals.pixel_bounds.x0 : clamp_x0;
+            real target_y0 = (real)g_chud_draw_globals.pixel_bounds.y0 > clamp_y0 ? (real)g_chud_draw_globals.pixel_bounds.y0 : clamp_y0;
+            real target_x1 = (real)g_chud_draw_globals.pixel_bounds.x1 < clamp_x1 ? (real)g_chud_draw_globals.pixel_bounds.x1 : clamp_x1;
+            real target_y1 = (real)g_chud_draw_globals.pixel_bounds.y1 < clamp_y1 ? (real)g_chud_draw_globals.pixel_bounds.y1 : clamp_y1;
+            g_chud_draw_globals.pixel_bounds.x0 = (short)((real)g_chud_draw_globals.pixel_bounds.x0 + (target_x0 - (real)g_chud_draw_globals.pixel_bounds.x0) * t);
+            g_chud_draw_globals.pixel_bounds.y0 = (short)((real)g_chud_draw_globals.pixel_bounds.y0 + (target_y0 - (real)g_chud_draw_globals.pixel_bounds.y0) * t);
+            g_chud_draw_globals.pixel_bounds.x1 = (short)((real)g_chud_draw_globals.pixel_bounds.x1 + (target_x1 - (real)g_chud_draw_globals.pixel_bounds.x1) * t);
+            g_chud_draw_globals.pixel_bounds.y1 = (short)((real)g_chud_draw_globals.pixel_bounds.y1 + (target_y1 - (real)g_chud_draw_globals.pixel_bounds.y1) * t);
+        }
+        float pw = (float)(g_chud_draw_globals.pixel_bounds.x1 - g_chud_draw_globals.pixel_bounds.x0);
+        float ph = (float)(g_chud_draw_globals.pixel_bounds.y1 - g_chud_draw_globals.pixel_bounds.y0);
+        float fsw = (float)(fullscreen_title_safe_pixel_bounds->x1 - fullscreen_title_safe_pixel_bounds->x0);
+        float fsh = (float)(fullscreen_title_safe_pixel_bounds->y1 - fullscreen_title_safe_pixel_bounds->y0);
+        if (pw > 1.0f && ph > 1.0f && fsw > 1.0f && fsh > 1.0f)
+        {
+            float full_aspect = fsw / fsh;
+            float live_aspect = pw / ph;
+            float target_vh = (float)ds_full_layout->virtual_height * (full_aspect / live_aspect) *
+                (g_chud_draw_globals.width / (float)ds_full_layout->virtual_width);
+            if (target_vh > 64.0f && target_vh < 4096.0f)
+                g_chud_draw_globals.height = target_vh;
+        }
+    }
+#endif
 
     g_chud_draw_globals.curvature_amount = curved_hud ? 0.0f : persistent_user_data->curvature_amount;
     c_curved_hud_test curved_hud_test;

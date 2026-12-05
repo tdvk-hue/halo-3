@@ -104,6 +104,8 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "split-screen graphics quality: 0 (original console reductions) or 1 (full single-player quality)" },
     { k_section_display, "splitscreen_symmetric_hud", "HALO3_SPLITSCREEN_SYMMETRIC_HUD", k_kind_flag, 1, 0, 0, 0, "1",
       "split-screen HUD margins: 0 (retail TV overscan) or 1 (symmetric margins in each player's view)" },
+    { k_section_display, "dynamic_splitscreen", "HALO3_DYNAMIC_SPLITSCREEN", k_kind_flag, 1, 0, 0, 0, "1",
+      "dynamic 2-player split-screen: 0 (fixed split) or 1 (expand surviving player while waiting to respawn)" },
     { k_section_audio, "backend", "HALO3_AUDIO_BACKEND", k_kind_text, 0, 0, 0, 0, "auto",
       "auto (the system's sound), null (no sound), pulse, alsa or pipe (Linux), wasapi or winmm (Windows)" },
     { k_section_audio, "microphone", "HALO3_MIC_DEVICE", k_kind_text, 1, 0, 0, 0, "off",
@@ -165,7 +167,8 @@ static int exported(int setting)
            setting != PORT_SETTING_DRAW_DISTANCE && setting != PORT_SETTING_ANISOTROPY &&
            setting != PORT_SETTING_ANTIALIASING && setting != PORT_SETTING_SHADOW_RES &&
            setting != PORT_SETTING_SPLITSCREEN_QUALITY &&
-           setting != PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD && setting != PORT_SETTING_MIC_DEVICE && setting != PORT_SETTING_COOP_4P;
+           setting != PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD && setting != PORT_SETTING_DYNAMIC_SPLITSCREEN &&
+           setting != PORT_SETTING_MIC_DEVICE && setting != PORT_SETTING_COOP_4P;
 }
 
 static const char k_file_comment[] =
@@ -214,6 +217,7 @@ static struct {
     unsigned int shadow_resolution;
     int splitscreen_full_quality;
     int splitscreen_symmetric_hud;
+    int dynamic_splitscreen;
     int coop_4p;
     int raw_mouse;
     int invert_mouse_y;
@@ -1271,6 +1275,9 @@ void port_config_init(void)
         v = g_config.locked[PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD] ? g_config.launch[PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD] : g_config.value[PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD];
         on = flag_of(v, length_of(v));
         __atomic_store_n(&g_config_cache.splitscreen_symmetric_hud, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_DYNAMIC_SPLITSCREEN] ? g_config.launch[PORT_SETTING_DYNAMIC_SPLITSCREEN] : g_config.value[PORT_SETTING_DYNAMIC_SPLITSCREEN];
+        on = flag_of(v, length_of(v));
+        __atomic_store_n(&g_config_cache.dynamic_splitscreen, on >= 0 ? on : 1, __ATOMIC_RELAXED);
         v = g_config.locked[PORT_SETTING_COOP_4P] ? g_config.launch[PORT_SETTING_COOP_4P] : g_config.value[PORT_SETTING_COOP_4P];
         on = flag_of(v, length_of(v));
         __atomic_store_n(&g_config_cache.coop_4p, on >= 0 ? on : 1, __ATOMIC_RELAXED);
@@ -1422,6 +1429,10 @@ int port_config_set(int setting, const char *value)
             case PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD:
                 on = flag_of(v, length_of(v));
                 __atomic_store_n(&g_config_cache.splitscreen_symmetric_hud, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_DYNAMIC_SPLITSCREEN:
+                on = flag_of(v, length_of(v));
+                __atomic_store_n(&g_config_cache.dynamic_splitscreen, on >= 0 ? on : 1, __ATOMIC_RELAXED);
                 break;
             case PORT_SETTING_COOP_4P:
                 on = flag_of(v, length_of(v));
@@ -1621,6 +1632,12 @@ PORT_MS_ABI int port_config_splitscreen_symmetric_hud(void)
     if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
         return __atomic_load_n(&g_config_cache.splitscreen_symmetric_hud, __ATOMIC_RELAXED);
     return flag_now(PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD, 1);
+}
+PORT_MS_ABI int port_config_dynamic_splitscreen(void)
+{
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.dynamic_splitscreen, __ATOMIC_RELAXED);
+    return flag_now(PORT_SETTING_DYNAMIC_SPLITSCREEN, 1);
 }
 
 PORT_MS_ABI int port_config_coop_4p(void)

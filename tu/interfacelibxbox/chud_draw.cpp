@@ -73,6 +73,9 @@
 #include "render_methods/render_method_definitions.h"
 #include "interface/chud/chud_globals_definitions.h"
 #include "interface/chud_draw_globals.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_dynamic_splitscreen.h"
+#endif
 #include "units/unit_types.h"
 #include "items/weapon_definitions.h"
 #include "interface/chud/chud_directional_damage.h"
@@ -3357,7 +3360,12 @@ extern "C" void chud_draw_navpoints(c_chud_navpoint_manager *manager, long user_
             if (valid)
             {
                 bool show_arrow = (navpoint->flags & 1) != 0;
+#if !defined(_XBOX) || defined(__clang__)
+                if (navpoint->state != -1 && (player_mapping_globals->local_player_count == 1 ||
+                        dynamic_splitscreen_use_fullscreen_hud(user_index)))
+#else
                 if (navpoint->state != -1 && player_mapping_globals->local_player_count == 1)
+#endif
                     show_arrow = true;
                 c_curved_hud_test curved_test;
                 navpoint->tracker.update(&navpoint->position, true);

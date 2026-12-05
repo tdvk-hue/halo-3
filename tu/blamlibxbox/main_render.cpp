@@ -21,6 +21,9 @@
 #include "cutscene/cinematic_globals_types.h"
 #include "cache/cache_file_progress_types.h"
 #include "memory/tls_data_arrays.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_dynamic_splitscreen.h"
+#endif
 // @address 0xe70 ??_7c_ui_view@@6B@
 // @address 0x10f5d30 g_main_render_default_postprocess_settings
 // @flags /TP /O2 /Oc
@@ -528,7 +531,7 @@ extern "C" void main_render_update_timing_config(void)
         else
             player_count = 1;
 #if !defined(_XBOX) || defined(__clang__)
-        if (port_config_splitscreen_full_quality() != 0)
+        if (port_config_splitscreen_full_quality() != 0 || dynamic_splitscreen_active() == 2)
             player_count = 1;
 #endif
     } else {
@@ -1579,6 +1582,28 @@ void main_render_game()
             g_main_render_gpu_fence = D3DDevice_InsertFence(c_rasterizer::get_device());
             g_main_render_gpu_fence_inserted = true;
         }
+#if !defined(_XBOX) || defined(__clang__)
+        long camera_users[4] = { 0, 0, 0, 0 };
+        const s_observer_result *camera_observers[4] = { 0, 0, 0, 0 };
+        for (long index = 0; index < camera_count && index < 4; ++index)
+        {
+            if (iterator.next())
+            {
+                camera_users[index] = iterator.m_current_user_index;
+                camera_observers[index] = iterator.m_current_observer_result;
+            }
+            else
+            {
+                camera_users[index] = 0;
+                camera_observers[index] = &observer_get_globals()->blocks[0].camera_result;
+            }
+        }
+        dynamic_splitscreen_begin_frame(camera_count, camera_users, main_render_game_paused(),
+            g_main_render_loading_globals.initialized != 0);
+        for (long index = 0; index < camera_count && index < 4; ++index)
+            c_player_view::x_global_player_views[index].setup_camera(index, camera_count, layout, camera_users[index],
+                camera_observers[index], false);
+#else
         for (long index = 0; index < camera_count; ++index)
         {
             long user_index;
@@ -1595,6 +1620,7 @@ void main_render_game()
             }
             c_player_view::x_global_player_views[index].setup_camera(index, camera_count, layout, user_index, observer, false);
         }
+#endif
     }
     c_visible_items::clear_all();
     effects_frame_advance(g_main_render_timing_data->total);
@@ -1661,16 +1687,25 @@ void main_render_game()
         rasterizer_main_get_video_mode();
         for (long index = 0; index < camera_count; ++index)
         {
+#if !defined(_XBOX) || defined(__clang__)
+            if (!dynamic_splitscreen_should_render_view(index))
+                continue;
+#endif
             char name[32];
             sprintf_s(name, sizeof(name), "player_view %d", index);
             g_water_composite_shading_constants.i = 0.0f;
             g_water_composite_shading_constants.j = 0.0f;
             g_water_composite_shading_constants.k = 1.0f;
             g_water_composite_shading_constants.l = 1.0f;
+#if !defined(_XBOX) || defined(__clang__)
+            c_player_view::x_global_player_views[index].last_view =
+                dynamic_splitscreen_is_last_rendered_view(index, camera_count) != 0;
+#else
             if (index == camera_count - 1)
                 c_player_view::x_global_player_views[index].last_view = true;
             else
                 c_player_view::x_global_player_views[index].last_view = false;
+#endif
             player_view_render_frame(&c_player_view::x_global_player_views[index], index);
         }
         c_ui_view ui_view;
@@ -1678,7 +1713,13 @@ void main_render_game()
         c_view::begin(&ui_view);
         if (camera_count > 1)
             for (long index = 0; index < camera_count; ++index)
+            {
+#if !defined(_XBOX) || defined(__clang__)
+                if (!dynamic_splitscreen_should_blit_view(index))
+                    continue;
+#endif
                 screen_postprocess_blit_player_view(&c_player_view::x_global_player_views[index]);
+            }
         D3DDevice_SetRenderState_HighPrecisionBlendEnable(c_rasterizer::get_device(), 1);
         D3DDevice_SetRenderState_HighPrecisionBlendEnable1(c_rasterizer::get_device(), 1);
         D3DDevice_SetRenderState_HighPrecisionBlendEnable2(c_rasterizer::get_device(), 1);
@@ -1686,6 +1727,9 @@ void main_render_game()
         if (main_render_bink_active())
             bink_playback_render_first_frame();
         interface_splitscreen_render();
+#if !defined(_XBOX) || defined(__clang__)
+        dynamic_splitscreen_render_overlay();
+#endif
         director_draw_fade_and_camera_debug();
         cinematic_render(true, true);
         ui_view.c_ui_view::render();

@@ -3624,6 +3624,7 @@ static __forceinline const s_observer_result_fields *sound_manager_observer_try_
 
 #if !defined(_XBOX) || defined(__clang__)
 extern "C" int __cdecl port_config_splitscreen_full_quality(void);
+#include "port_dynamic_splitscreen.h"
 #endif
 // @address 0x1a41c0 ?refresh_listener@@YAX_N@Z
 void refresh_listener(bool update_platform)
@@ -3707,7 +3708,7 @@ void refresh_listener(bool update_platform)
                 listener->valid = true;
                 short water_material_type = -1;
 #if !defined(_XBOX) || defined(__clang__)
-                bool underwater = (!split_screen || port_config_splitscreen_full_quality()) && sound_manager_point_in_water(&position, &water_material_type);
+                bool underwater = (!split_screen || port_config_splitscreen_full_quality() || dynamic_splitscreen_active() == 2) && sound_manager_point_in_water(&position, &water_material_type);
 #else
                 bool underwater = !split_screen && sound_manager_point_in_water(&position, &water_material_type);
 #endif
@@ -3741,7 +3742,7 @@ void refresh_listener(bool update_platform)
                 entries[reverb_index].azimuth_image = reverb->image;
                 entries[reverb_index].wet_gain = reverb->scale;
 #if !defined(_XBOX) || defined(__clang__)
-                if (split_screen && !port_config_splitscreen_full_quality())
+                if (split_screen && !port_config_splitscreen_full_quality() && dynamic_splitscreen_active() != 2)
                     entries[reverb_index].wet_gain *= 0.5f;
 #else
                 if (split_screen)

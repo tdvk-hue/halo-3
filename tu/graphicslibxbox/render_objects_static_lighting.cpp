@@ -1202,6 +1202,7 @@ static __forceinline unsigned long render_objects_static_lighting_fade_split_vie
 
 #if !defined(_XBOX) || defined(__clang__)
 extern "C" int __cdecl port_config_splitscreen_full_quality(void);
+#include "port_dynamic_splitscreen.h"
 #endif
 // @address 0x159b10 render_object_compute_fade
 // match: 0x159b10: pointer __restrict qualifier prevents alias reload
@@ -1238,7 +1239,7 @@ extern "C" void render_object_compute_fade(long object_index, float distance, un
         if (!render_objects_static_lighting_fade_cinematic() && !players_globals->suppressed &&
             player_mapping_globals->local_player_count > 1 &&
 #if !defined(_XBOX) || defined(__clang__)
-            !port_config_splitscreen_full_quality() &&
+            !port_config_splitscreen_full_quality() && dynamic_splitscreen_active() != 2 &&
 #endif
                 render_objects_static_lighting_fade_split_view(player_mapping_globals->local_player_count))
             {

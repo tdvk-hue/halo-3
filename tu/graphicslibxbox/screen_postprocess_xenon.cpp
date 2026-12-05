@@ -23,6 +23,9 @@
 #include "game/game_globals.h"
 #include "rasterizer/rasterizer_tag_instance_types.h"
 #include "rasterizer/rasterizer_textures_cache.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_dynamic_splitscreen.h"
+#endif
 #include "rasterizer/rasterizer.h"
 #include "render/screen_postprocess.h"
 #include "rasterizer/rasterizer_global_definitions.h"
@@ -992,10 +995,20 @@ extern "C" void screen_postprocess_blit_player_view(const c_player_view *view)
     source_rect.x1 = source_rect.y1 = 1.0f;
     const render_camera *camera = &view->render_camera_state;
     real_rectangle2d dest_rect;
-    dest_rect.x0 = (float)camera->window_offset.x / (float)camera->fullscreen_pixel_bounds.x1;
-    dest_rect.x1 = (float)(camera->window_pixel_bounds.x1 + camera->window_offset.x) / (float)camera->fullscreen_pixel_bounds.x1;
-    dest_rect.y0 = (float)camera->window_offset.y / (float)camera->fullscreen_pixel_bounds.y1;
-    dest_rect.y1 = (float)(camera->window_pixel_bounds.y1 + camera->window_offset.y) / (float)camera->fullscreen_pixel_bounds.y1;
+#if !defined(_XBOX) || defined(__clang__)
+    int dynamic_blit = dynamic_splitscreen_get_blit_rects(view->user_index, &camera->fullscreen_pixel_bounds,
+        &camera->window_pixel_bounds, camera->window_offset.x, camera->window_offset.y, view->window_type,
+        &source_rect, &dest_rect);
+    if (dynamic_blit < 0)
+        return;
+    if (dynamic_blit == 0)
+#endif
+    {
+        dest_rect.x0 = (float)camera->window_offset.x / (float)camera->fullscreen_pixel_bounds.x1;
+        dest_rect.x1 = (float)(camera->window_pixel_bounds.x1 + camera->window_offset.x) / (float)camera->fullscreen_pixel_bounds.x1;
+        dest_rect.y0 = (float)camera->window_offset.y / (float)camera->fullscreen_pixel_bounds.y1;
+        dest_rect.y1 = (float)(camera->window_pixel_bounds.y1 + camera->window_offset.y) / (float)camera->fullscreen_pixel_bounds.y1;
+    }
     rasterizer_mark_surface_resolved(screen_postprocess_xenon_get_render_surface(surface));
     c_rasterizer::end_high_quality_blend();
     if (c_rasterizer::get_current_alpha_blend_mode() != c_rasterizer::_alpha_blend_opaque) {
