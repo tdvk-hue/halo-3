@@ -141,7 +141,15 @@ static void refresh_languages(void)
         { 9u,  "zh-cn", PORT_L10N_LANG_ZH_CN },
         { 11u, "pl",    PORT_L10N_LANG_PL },
     };
-    port_setting_descriptor *row = &k_gameplay_rows[2];
+    port_setting_descriptor *row = 0;
+    for (int i = 0; i < ROW_COUNT(k_gameplay_rows); ++i) {
+        if (k_gameplay_rows[i].setting == PORT_SETTING_LANGUAGE) {
+            row = &k_gameplay_rows[i];
+            break;
+        }
+    }
+    if (!row)
+        return;
     const unsigned int avail = port_config_available_languages();
     int count = 0;
     row->values[count] = "auto";
