@@ -58,6 +58,8 @@ static const port_setting_descriptor k_graphics_rows[] = {
 static port_setting_descriptor k_gameplay_rows[] = {
     { PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD, "Split-Screen HUD Margins", "Symmetric gives each player equal margins. Retail TV uses the outer edges of the display.",
       { "0", "1" }, { "Retail TV", "Symmetric" } },
+    { PORT_SETTING_DYNAMIC_SPLITSCREEN, "Dynamic Split-Screen", "Smoothly expands the surviving player to fullscreen while the other waits to respawn.",
+      { "0", "1" }, { "Off", "On" } },
     { PORT_SETTING_COOP_4P, "4-Player Campaign Co-op", "Allows up to 4 players in local and System Link campaign co-op.",
       { "0", "1" }, { "Off", "On" } },
     { PORT_SETTING_LANGUAGE, "Language", "Game text and multiplayer announcer language from this disc (defaults to English if unavailable).",

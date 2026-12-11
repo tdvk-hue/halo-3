@@ -67,6 +67,7 @@
 #include "interface/user_interface_error_manager.h"
 #include "interface/controller_types.h"
 #include "interface/controller_inline.h"
+#include "port_dynamic_splitscreen.h"
 #include "networking/online/online_globals_types.h"
 #include "port/app/splitscreen_view.h"
 #include "rasterizer/rasterizer_video_mode_types.h"
@@ -651,6 +652,8 @@ void user_interface_initialize(void)
 extern "C" void user_interface_get_number_of_render_windows(long user, long *__restrict horizontal, long *vertical)
 {
     long count = players_get_active_user_count();
+    if (count == 2 && dynamic_splitscreen_use_fullscreen_hud(user))
+        count = 1;
     if (count > 1)
     {
         long window = player_get_user_from_controller(user_interface_controller_get_rumble_enabled(user));

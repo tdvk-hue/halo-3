@@ -21,6 +21,9 @@
 #include "game/game_globals.h"
 #include "rasterizer/rasterizer_tag_instance_types.h"
 #include "rasterizer/rasterizer_textures_cache.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_dynamic_splitscreen.h"
+#endif
 #include "rasterizer/rasterizer.h"
 #include "render/screen_postprocess.h"
 #include "rasterizer/rasterizer_global_definitions.h"
@@ -1006,6 +1009,21 @@ extern "C" void screen_postprocess_render_view(c_camera_fx_values *fx, const ren
     bounds.x1 = 1.0f;
     bounds.y0 = 0.0f;
     bounds.y1 = 1.0f;
+#if !defined(_XBOX) || defined(__clang__)
+    if (dynamic_splitscreen_active() == 1 && multires == 0)
+    {
+        const long w13 = get_surface_width_inline(screen_postprocess_xenon_get_surface_accum(13));
+        const long h13 = get_surface_height_inline(screen_postprocess_xenon_get_surface_accum(13));
+        if (w13 > 0 && h13 > 0 &&
+            (camera->window_pixel_bounds.x1 < w13 || camera->window_pixel_bounds.y1 < h13))
+        {
+            bounds.x0 = (float)camera->window_pixel_bounds.x0 / (float)w13;
+            bounds.x1 = (float)camera->window_pixel_bounds.x1 / (float)w13;
+            bounds.y0 = (float)camera->window_pixel_bounds.y0 / (float)h13;
+            bounds.y1 = (float)camera->window_pixel_bounds.y1 / (float)h13;
+        }
+    }
+#endif
     c_rasterizer::e_surface surface = (c_rasterizer::e_surface)(multires + 30);
     c_rasterizer::set_depth_stencil_surface(c_rasterizer::_surface_none);
     c_rasterizer::e_surface result;
@@ -1130,12 +1148,20 @@ extern "C" void screen_postprocess_blit_player_view(const c_player_view *view)
     source_rect.x1 = source_rect.y1 = 1.0f;
     const render_camera *camera = &view->render_camera_state;
     real_rectangle2d dest_rect;
-    dest_rect.x0 = (float)camera->window_offset.x / (float)camera->fullscreen_pixel_bounds.x1;
-    dest_rect.x1 =
-        (float)(camera->window_pixel_bounds.x1 + camera->window_offset.x) / (float)camera->fullscreen_pixel_bounds.x1;
-    dest_rect.y0 = (float)camera->window_offset.y / (float)camera->fullscreen_pixel_bounds.y1;
-    dest_rect.y1 =
-        (float)(camera->window_pixel_bounds.y1 + camera->window_offset.y) / (float)camera->fullscreen_pixel_bounds.y1;
+    int dynamic_blit = dynamic_splitscreen_get_blit_rects(view->user_index, &camera->fullscreen_pixel_bounds,
+        &camera->window_pixel_bounds, camera->window_offset.x, camera->window_offset.y, view->window_type,
+        &source_rect, &dest_rect);
+    if (dynamic_blit < 0)
+        return;
+    if (dynamic_blit == 0)
+    {
+        dest_rect.x0 = (float)camera->window_offset.x / (float)camera->fullscreen_pixel_bounds.x1;
+        dest_rect.x1 =
+            (float)(camera->window_pixel_bounds.x1 + camera->window_offset.x) / (float)camera->fullscreen_pixel_bounds.x1;
+        dest_rect.y0 = (float)camera->window_offset.y / (float)camera->fullscreen_pixel_bounds.y1;
+        dest_rect.y1 =
+            (float)(camera->window_pixel_bounds.y1 + camera->window_offset.y) / (float)camera->fullscreen_pixel_bounds.y1;
+    }
     rasterizer_mark_surface_resolved(screen_postprocess_xenon_get_render_surface(surface));
     c_rasterizer::end_high_quality_blend();
     if (c_rasterizer::get_current_alpha_blend_mode() != c_rasterizer::_alpha_blend_opaque)
@@ -1249,6 +1275,10 @@ void c_screen_postprocess::postprocess_player_view(c_player_view *player_view)
     const unsigned long &motion_blur_enabled = g_motion_blur_enabled;
     bool motion_blur = motion_blur_enabled && (!cinematic_in_progress_inline() || g_effect_render_globals->enabled) &&
                        !rasterizer_tiling_get_state()->enabled && layout.view_count <= g_motion_blur_max_view_count;
+#if !defined(_XBOX) || defined(__clang__)
+    if (dynamic_splitscreen_active() == 1)
+        motion_blur = false;
+#endif
     if (motion_blur)
     {
         real_vector3d delta;

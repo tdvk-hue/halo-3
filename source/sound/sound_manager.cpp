@@ -3774,6 +3774,7 @@ static __forceinline const s_observer_result_fields *sound_manager_observer_try_
 }
 
 extern "C" int __cdecl port_config_splitscreen_full_quality(void);
+#include "port_dynamic_splitscreen.h"
 void refresh_listener(bool update_platform)
 {
     if (game_in_progress())
@@ -3867,7 +3868,7 @@ void refresh_listener(bool update_platform)
 
                 listener->valid = true;
                 short water_material_type = -1;
-                bool underwater = (!split_screen || port_config_splitscreen_full_quality()) &&
+                bool underwater = (!split_screen || port_config_splitscreen_full_quality() || dynamic_splitscreen_active() == 2) &&
                                   sound_manager_point_in_water(&position, &water_material_type);
                 listener->default_acoustics = underwater;
                 listener->water_material_type = water_material_type;
@@ -3898,7 +3899,7 @@ void refresh_listener(bool update_platform)
                 entries[reverb_index].environment = definition;
                 entries[reverb_index].azimuth_image = reverb->image;
                 entries[reverb_index].wet_gain = reverb->scale;
-                if (split_screen && !port_config_splitscreen_full_quality())
+                if (split_screen && !port_config_splitscreen_full_quality() && dynamic_splitscreen_active() != 2)
                     entries[reverb_index].wet_gain *= 0.5f;
                 reverb_index++;
             } while (reverb_index < 2);
