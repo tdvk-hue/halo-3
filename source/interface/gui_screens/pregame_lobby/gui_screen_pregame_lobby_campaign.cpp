@@ -407,14 +407,14 @@ void c_gui_screen_pregame_lobby_campaign::update(unsigned long milliseconds)
         if (m_player_count != -1 &&
             (player_count != m_player_count || memcmp(&players, &m_players, sizeof(players)) != 0))
         {
-#if !defined(_XBOX) || defined(__clang__)
-            port_saved_games_on_lobby_party_changed();
-#endif
             const long max_coop_players = saved_game_files_get_max_coop_players();
             if (player_count >= 1 && player_count <= max_coop_players &&
                 user_interface_squad_get_local_player_count() == player_count)
             {
                 global_preferences_get_mode_setup(&g_pregame_setup_manager, 0);
+#if !defined(_XBOX) || defined(__clang__)
+                port_saved_games_on_lobby_party_changed();
+#endif
                 controller = user_interface_networking_get_saved_game_controller();
                 if (controller == _controller_index_none)
                 {
@@ -425,6 +425,9 @@ void c_gui_screen_pregame_lobby_campaign::update(unsigned long milliseconds)
             }
             else
             {
+#if !defined(_XBOX) || defined(__clang__)
+                port_campaign_saves_clear_pending();
+#endif
                 m_saved_game_controller = _controller_index_none;
                 __lwsync();
                 _InterlockedExchange(&g_user_interface_globals.active_controller.value, -1);
