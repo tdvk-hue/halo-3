@@ -42,6 +42,11 @@ char *getenv(const char *name);
 #define PROFILE_CATALOG_LINE (16 + 1 + PORT_PROFILE_GAMERTAG_MAX + 1)
 #define PROFILE_CREATED_MAX (PORT_PROFILE_CATALOG_MAX - PORT_PROFILE_BUILTIN) // the file's lines
 #define PROFILE_CATALOG_BYTES (sizeof(PROFILE_CATALOG_HEADER) + PROFILE_CREATED_MAX * PROFILE_CATALOG_LINE)
+#define PROFILE_USAGE_FILE "profiles/usage.txt"
+#define PROFILE_USAGE_HEADER "H3PROFILEUSAGE 1\n"
+#define PROFILE_USAGE_MAX (PORT_PROFILE_USERS * PORT_PROFILE_CATALOG_MAX)
+#define PROFILE_USAGE_LINE (1 + 1 + 16 + 1 + 10 + 1 + 10 + 1)
+#define PROFILE_USAGE_BYTES (sizeof(PROFILE_USAGE_HEADER) + PROFILE_USAGE_MAX * PROFILE_USAGE_LINE)
 
 typedef unsigned long long profile_qword;
 
@@ -55,6 +60,13 @@ typedef struct {
     unsigned long profile, sponsor, guest_number, serial;
 } profile_user;
 
+typedef struct {
+    unsigned long user;
+    profile_qword xuid;
+    unsigned long count;
+    unsigned long seq;
+} profile_usage_record;
+
 static struct {
     volatile long ready; // 0 not read, 1 being read, 2 ready
     volatile char busy;
@@ -67,6 +79,10 @@ static struct {
     volatile char creating;   // port_profile_create runs: one at a time
     profile_user users[PORT_PROFILE_USERS];
     unsigned long last_serial;
+    profile_usage_record usage[PROFILE_USAGE_MAX];
+    unsigned long usage_count;
+    unsigned long usage_seq;
+    volatile char saving_usage;
 } g_profiles;
 
 static void profiles_lock(void)
@@ -232,6 +248,143 @@ unsigned int port_requested_local_players(void)
     return (unsigned int)requested;
 }
 
+static unsigned long parse_ulong(const char *text, unsigned long size, unsigned long *pos, int *ok)
+{
+    unsigned long i = *pos;
+    unsigned long val = 0;
+    unsigned long digits = 0;
+    while (i < size && text[i] >= '0' && text[i] <= '9') {
+        val = val * 10ul + (unsigned long)(text[i] - '0');
+        i++;
+        digits++;
+    }
+    *pos = i;
+    *ok = digits > 0;
+    return val;
+}
+
+static unsigned long put_ulong(char *out, unsigned long value)
+{
+    char digits[12];
+    unsigned long d = 0;
+    do {
+        digits[d++] = (char)('0' + value % 10ul);
+        value /= 10ul;
+    } while (value != 0);
+    for (unsigned long i = 0; i < d; i++)
+        out[i] = digits[d - 1 - i];
+    return d;
+}
+
+static void usage_load(void)
+{
+    static char text[PROFILE_USAGE_BYTES + 1];
+    unsigned int size = 0;
+    if (port_storage_data_read(PROFILE_USAGE_FILE, text, sizeof(text) - 1, &size) != PROFILE_ERROR_SUCCESS)
+        return;
+    const unsigned long hdr = sizeof(PROFILE_USAGE_HEADER) - 1;
+    if (size < hdr || __builtin_memcmp(text, PROFILE_USAGE_HEADER, hdr) != 0)
+        return;
+    unsigned long i = hdr;
+    while (i < size && g_profiles.usage_count < PROFILE_USAGE_MAX) {
+        if (text[i] == '\r' || text[i] == '\n') {
+            i++;
+            continue;
+        }
+        int ok_u = 0, ok_c = 0, ok_s = 0;
+        const unsigned long u = parse_ulong(text, size, &i, &ok_u);
+        if (!ok_u || u >= PORT_PROFILE_USERS || i >= size || text[i++] != ' ')
+            break;
+        if (i + 16 > size)
+            break;
+        profile_qword xuid = 0;
+        int ok_x = 1;
+        for (int k = 0; k < 16; k++) {
+            const int d = hex_digit(text[i++]);
+            if (d < 0) {
+                ok_x = 0;
+                break;
+            }
+            xuid = (xuid << 4) | (profile_qword)d;
+        }
+        if (!ok_x || i >= size || text[i++] != ' ')
+            break;
+        const unsigned long cnt = parse_ulong(text, size, &i, &ok_c);
+        if (!ok_c || i >= size || text[i++] != ' ')
+            break;
+        const unsigned long seq = parse_ulong(text, size, &i, &ok_s);
+        if (!ok_s)
+            break;
+        while (i < size && text[i] != '\n')
+            i++;
+        if (i < size && text[i] == '\n')
+            i++;
+        profile_usage_record *r = &g_profiles.usage[g_profiles.usage_count++];
+        r->user = u;
+        r->xuid = xuid;
+        r->count = cnt;
+        r->seq = seq;
+        if (seq > g_profiles.usage_seq)
+            g_profiles.usage_seq = seq;
+    }
+}
+
+static void usage_record_locked(unsigned long user, profile_qword xuid)
+{
+    if (user >= PORT_PROFILE_USERS || xuid == 0)
+        return;
+    const unsigned long seq = ++g_profiles.usage_seq;
+    for (unsigned long i = 0; i < g_profiles.usage_count; i++) {
+        if (g_profiles.usage[i].user == user && g_profiles.usage[i].xuid == xuid) {
+            if (g_profiles.usage[i].count < 0xfffffffful)
+                g_profiles.usage[i].count++;
+            g_profiles.usage[i].seq = seq;
+            return;
+        }
+    }
+    unsigned long slot = g_profiles.usage_count;
+    if (slot < PROFILE_USAGE_MAX) {
+        g_profiles.usage_count++;
+    } else {
+        // Evict least-recently-used entry if full.
+        slot = 0;
+        for (unsigned long i = 1; i < PROFILE_USAGE_MAX; i++)
+            if (g_profiles.usage[i].seq < g_profiles.usage[slot].seq)
+                slot = i;
+    }
+    g_profiles.usage[slot].user = user;
+    g_profiles.usage[slot].xuid = xuid;
+    g_profiles.usage[slot].count = 1;
+    g_profiles.usage[slot].seq = seq;
+}
+
+static void usage_save(void)
+{
+    if (__atomic_test_and_set(&g_profiles.saving_usage, __ATOMIC_ACQUIRE))
+        return;
+    static char text[PROFILE_USAGE_BYTES];
+    unsigned long size = sizeof(PROFILE_USAGE_HEADER) - 1;
+    __builtin_memcpy(text, PROFILE_USAGE_HEADER, size);
+    profiles_lock();
+    for (unsigned long i = 0; i < g_profiles.usage_count; i++) {
+        const profile_usage_record *r = &g_profiles.usage[i];
+        if (size + PROFILE_USAGE_LINE > sizeof(text))
+            break;
+        text[size++] = (char)('0' + (r->user % 10ul));
+        text[size++] = ' ';
+        for (int k = 0; k < 16; k++)
+            text[size++] = "0123456789ABCDEF"[(r->xuid >> (60 - 4 * k)) & 15];
+        text[size++] = ' ';
+        size += put_ulong(text + size, r->count);
+        text[size++] = ' ';
+        size += put_ulong(text + size, r->seq);
+        text[size++] = '\n';
+    }
+    profiles_unlock();
+    (void)port_storage_data_write(PROFILE_USAGE_FILE, text, size);
+    __atomic_clear(&g_profiles.saving_usage, __ATOMIC_RELEASE);
+}
+
 static void profiles_read(void)
 {
     const char *no_profile = getenv("HALO3_NO_PROFILE");
@@ -285,6 +438,7 @@ static void profiles_read(void)
             g_profiles.catalog[count++] = *line;
     }
     g_profiles.count = count;
+    usage_load();
 
     // users 0..HALO3_LOCAL_PLAYERS-1 signed in to the built-in profiles of the same number
     if (!none) {
@@ -476,8 +630,12 @@ unsigned long port_profile_sign_in(unsigned long user_index, unsigned long profi
                 record->serial = ++g_profiles.last_serial;
             }
         }
+        if (result == PROFILE_ERROR_SUCCESS)
+            usage_record_locked(user_index, g_profiles.catalog[profile].xuid);
     }
     profiles_leave();
+    if (result == PROFILE_ERROR_SUCCESS)
+        usage_save();
     if (bits != 0)
         port_live_sign_out(user_index);
     if (changed != 0)
@@ -588,6 +746,40 @@ long port_profile_signed_in_on(unsigned long index)
             user = (long)n;
     profiles_leave();
     return user;
+}
+
+int port_profile_is_custom(unsigned long index)
+{
+    profiles_enter();
+    const int custom = index >= g_profiles.builtin && index < g_profiles.count;
+    profiles_leave();
+    return custom;
+}
+
+void port_profile_usage(unsigned long user_index, unsigned long index, unsigned long *slot_count,
+                        unsigned long *slot_seq, unsigned long *total_count)
+{
+    unsigned long sc = 0, ss = 0, tc = 0;
+    profiles_enter();
+    if (index < g_profiles.count) {
+        const profile_qword xuid = g_profiles.catalog[index].xuid;
+        for (unsigned long i = 0; i < g_profiles.usage_count; i++) {
+            if (g_profiles.usage[i].xuid == xuid) {
+                tc += g_profiles.usage[i].count;
+                if (g_profiles.usage[i].user == user_index) {
+                    sc = g_profiles.usage[i].count;
+                    ss = g_profiles.usage[i].seq;
+                }
+            }
+        }
+    }
+    profiles_leave();
+    if (slot_count != 0)
+        *slot_count = sc;
+    if (slot_seq != 0)
+        *slot_seq = ss;
+    if (total_count != 0)
+        *total_count = tc;
 }
 
 static void put_hex(char *out, profile_qword value)
