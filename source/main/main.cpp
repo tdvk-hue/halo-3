@@ -2162,6 +2162,9 @@ void main_reset_map_private()
 {
     if (game_in_progress() && !game_time_is_paused())
     {
+#if !defined(_XBOX) || defined(__clang__)
+        game_state_backup_before_map_reset();
+#endif
         main_reset_zone_requests(-1);
         main_game_reset_map(main_globals.reset_map_parameter);
         main_globals.save_requested = 0;

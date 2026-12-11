@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define PORT_CAMPAIGN_SAVE_ID_MAX 64
-#define PORT_CAMPAIGN_SAVE_MAX_LIST 64
+#define PORT_CAMPAIGN_SAVE_MAX_LIST 96
 #define PORT_CAMPAIGN_SAVE_MAX_PLAYERS 4
 #define PORT_CAMPAIGN_SAVE_NAME_MAX 24
 
@@ -71,8 +71,9 @@ typedef struct port_campaign_save_meta {
 } port_campaign_save_meta;
 
 // Writes a new entry into <userdata>/campaign_saves/<id>/ atomically (header.bin, state.z, then meta.ini last).
-// Deduplicates by (party, map_id, game_ticks) and header_hash, enforces per-(party, map) retention
-// (2 AUTO + 5 YOURS) and global cap (60), and checks free disk space.
+// Deduplicates by (party, map_id, game_ticks) and header_hash, coalesces early start-of-level
+// autosaves, protects deepest uncompleted progress, enforces per-(party, map) retention
+// (8 AUTO + 10 YOURS) and global cap (90), and checks free disk space.
 // Returns 1 on success (writing chosen id to out_id if non-null), 0 on failure.
 int PORT_MS_ABI port_campaign_saves_write_entry(
     const port_campaign_save_meta *meta,

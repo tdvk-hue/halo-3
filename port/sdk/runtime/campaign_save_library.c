@@ -18,9 +18,11 @@ extern void PORT_MS_ABI GetLocalTime(unsigned short *system_time);
 
 #define SAVE_LIB_DIR_NAME "campaign_saves"
 #define SAVE_LIB_META_MAX 4096u
-#define SAVE_LIB_MAX_AUTO_PER_PARTY_MAP 2
-#define SAVE_LIB_MAX_YOURS_PER_PARTY_MAP 5
-#define SAVE_LIB_MAX_TOTAL_SAVES 60
+#define SAVE_LIB_MAX_AUTO_PER_PARTY_MAP 8
+#define SAVE_LIB_MAX_YOURS_PER_PARTY_MAP 10
+#define SAVE_LIB_MAX_TOTAL_SAVES 90
+#define SAVE_LIB_EARLY_MISSION_TICKS 300u
+#define SAVE_LIB_DEEP_PROGRESS_TICKS 600u
 #define SAVE_LIB_SCAN_MAX 256
 #define SAVE_LIB_MIN_FREE_BYTES (32ull * 1024ull * 1024ull)
 #define SAVE_LIB_ERROR_SUCCESS 0ul
@@ -507,15 +509,69 @@ static int prune_unlocked(void)
 {
     int count = scan_all_unlocked();
     int deleted = 0;
+    unsigned char protect_deep[SAVE_LIB_SCAN_MAX];
+    for (int i = 0; i < count; ++i)
+        protect_deep[i] = 0;
 
-    // 1. Per-(party, mission) bucket caps: newest 2 AUTO + newest 5 YOURS.
+    // Protect the single deepest uncompleted AUTO checkpoint per (party, mission) whenever a
+    // newer checkpoint has fewer game_ticks (e.g. after restarting a mission from the start),
+    // so mission-start or restart autosaves can never evict deep mid/end-of-level progress.
+    for (int i = 0; i < count; ++i) {
+        if (!g_scan_buf[i].id[0] || is_yours_save(&g_scan_buf[i]) || g_scan_buf[i].completed)
+            continue;
+        int seen_earlier = 0;
+        for (int j = 0; j < i; ++j) {
+            if (!g_scan_buf[j].id[0] || is_yours_save(&g_scan_buf[j]) || g_scan_buf[j].completed)
+                continue;
+            if (g_scan_buf[j].map_id == g_scan_buf[i].map_id &&
+                same_ordered_party(&g_scan_buf[j], &g_scan_buf[i]))
+            {
+                seen_earlier = 1;
+                break;
+            }
+        }
+        if (seen_earlier) continue;
+
+        // i is the newest uncompleted AUTO save in this (party, mission) bucket.
+        int deepest_idx = i;
+        unsigned int deepest_ticks = g_scan_buf[i].game_ticks;
+        for (int j = i + 1; j < count; ++j) {
+            if (!g_scan_buf[j].id[0] || is_yours_save(&g_scan_buf[j]) || g_scan_buf[j].completed)
+                continue;
+            if (g_scan_buf[j].map_id == g_scan_buf[i].map_id &&
+                same_ordered_party(&g_scan_buf[j], &g_scan_buf[i]))
+            {
+                if (g_scan_buf[j].game_ticks > deepest_ticks) {
+                    deepest_ticks = g_scan_buf[j].game_ticks;
+                    deepest_idx = j;
+                }
+            }
+        }
+        if (deepest_idx != i && deepest_ticks >= SAVE_LIB_DEEP_PROGRESS_TICKS)
+            protect_deep[deepest_idx] = 1;
+    }
+
+    // 1. Per-(party, mission) bucket caps: newest 8 AUTO (reserving 1 slot for any protected
+    // deepest uncompleted checkpoint) + newest 10 YOURS.
     for (int i = 0; i < count; ++i) {
         if (!g_scan_buf[i].id[0]) continue;
+        if (protect_deep[i]) continue;
         const int yours = is_yours_save(&g_scan_buf[i]);
-        const int limit = yours ? SAVE_LIB_MAX_YOURS_PER_PARTY_MAP : SAVE_LIB_MAX_AUTO_PER_PARTY_MAP;
+        int limit = yours ? SAVE_LIB_MAX_YOURS_PER_PARTY_MAP : SAVE_LIB_MAX_AUTO_PER_PARTY_MAP;
+        if (!yours) {
+            for (int k = 0; k < count; ++k) {
+                if (protect_deep[k] &&
+                    g_scan_buf[k].map_id == g_scan_buf[i].map_id &&
+                    same_ordered_party(&g_scan_buf[k], &g_scan_buf[i]))
+                {
+                    --limit;
+                    break;
+                }
+            }
+        }
         int seen = 1;
         for (int j = 0; j < i; ++j) {
-            if (!g_scan_buf[j].id[0]) continue;
+            if (!g_scan_buf[j].id[0] || protect_deep[j]) continue;
             if (is_yours_save(&g_scan_buf[j]) == yours &&
                 g_scan_buf[j].map_id == g_scan_buf[i].map_id &&
                 same_ordered_party(&g_scan_buf[j], &g_scan_buf[i]))
@@ -530,16 +586,17 @@ static int prune_unlocked(void)
         }
     }
 
-    // 2. Global cap (60 total, below the 64-entry list buffer):
-    // prune oldest AUTO first, then oldest YOURS so newest saves can never silently vanish.
+    // 2. Global cap (90 total, below the 96-entry list buffer):
+    // prune oldest non-protected AUTO first, then protected AUTO, then oldest YOURS.
     int remaining = 0;
     for (int i = 0; i < count; ++i)
         if (g_scan_buf[i].id[0]) ++remaining;
 
-    for (int pass = 0; pass < 2 && remaining > SAVE_LIB_MAX_TOTAL_SAVES; ++pass) {
+    for (int pass = 0; pass < 3 && remaining > SAVE_LIB_MAX_TOTAL_SAVES; ++pass) {
         for (int i = count - 1; i >= 0 && remaining > SAVE_LIB_MAX_TOTAL_SAVES; --i) {
             if (!g_scan_buf[i].id[0]) continue;
-            if (pass == 0 && is_yours_save(&g_scan_buf[i])) continue;
+            if (pass == 0 && (is_yours_save(&g_scan_buf[i]) || protect_deep[i])) continue;
+            if (pass == 1 && is_yours_save(&g_scan_buf[i])) continue;
             delete_entry_unlocked(g_scan_buf[i].id);
             g_scan_buf[i].id[0] = '\0';
             --remaining;
@@ -681,6 +738,28 @@ int PORT_MS_ABI port_campaign_saves_write_entry(
         delete_entry_unlocked(m.id);
         lib_unlock();
         return 0;
+    }
+
+    // Coalesce rapid start-of-level checkpoints (e.g. ticks=1 and ticks=66 within 3 seconds of a
+    // mission start/restart) so they never occupy more than a single AUTO slot.
+    if (!is_yours_save(&m) && m.kind == PORT_SAVE_KIND_CHECKPOINT &&
+        m.game_ticks > 0u && m.game_ticks < SAVE_LIB_EARLY_MISSION_TICKS)
+    {
+        for (int i = 0; i < existing_count; ++i) {
+            if (!is_yours_save(&g_scan_buf[i]) &&
+                g_scan_buf[i].kind == PORT_SAVE_KIND_CHECKPOINT &&
+                g_scan_buf[i].game_ticks > 0u &&
+                g_scan_buf[i].game_ticks < SAVE_LIB_EARLY_MISSION_TICKS &&
+                g_scan_buf[i].map_id == m.map_id &&
+                g_scan_buf[i].insertion_point == m.insertion_point &&
+                g_scan_buf[i].difficulty == m.difficulty &&
+                g_scan_buf[i].primary_skulls == m.primary_skulls &&
+                g_scan_buf[i].secondary_skulls == m.secondary_skulls &&
+                same_ordered_party(&g_scan_buf[i], &m))
+            {
+                delete_entry_unlocked(g_scan_buf[i].id);
+            }
+        }
     }
 
     prune_unlocked();

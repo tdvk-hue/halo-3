@@ -395,7 +395,7 @@ public:
     {
         m_party_count = collect_current_party(m_party_xuids, m_party_guests, m_party_names, &m_has_remote);
 
-        port_campaign_save_meta raw[PORT_CAMPAIGN_SAVE_MAX_LIST];
+        static port_campaign_save_meta raw[PORT_CAMPAIGN_SAVE_MAX_LIST];
         int raw_count = port_campaign_saves_list(raw, PORT_CAMPAIGN_SAVE_MAX_LIST);
 
         int solo_count = 0, coop_count = 0;

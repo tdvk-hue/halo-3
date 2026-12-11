@@ -465,6 +465,48 @@ extern "C" long game_state_get_live_campaign_difficulty(void)
     long d = game->options.campaign_difficulty;
     return (d >= 0 && d <= 3) ? d : 1;
 }
+
+extern "C" void game_state_backup_before_map_reset(void)
+{
+    if (g_game_state_async_file_state.async_save_address != 0)
+        game_state_wait_for_async_save(g_game_state_async_file_state.async_save_address);
+    saved_game_files_wait_for_async_autosave(-1);
+
+    game_globals_storage *game = tls_game_globals();
+    if (!game_in_progress() || !game || !game_state_is_local_saveable_campaign(&game->options))
+        return;
+    if (game->lost || game->game_finished ||
+        (tls_cinematic_globals() != 0 && tls_cinematic_globals()->in_progress))
+        return;
+    if (!game_time_globals || !game_time_globals->initialized || game_time_globals->time < 300)
+        return;
+
+    unsigned char any_dead = 0, all_dead = 0;
+    players_death_status_calculate(&any_dead, &all_dead);
+    if (all_dead != 0 || !game_safe_to_save_internal(false))
+        return;
+
+    s_game_state_header *header = game_state_current_header();
+    if (!header || !game_state_header_valid(header))
+        return;
+
+    s_scenario_game_state *state = &header->scenario.state;
+    state->flags = 1;
+    state->zone_set_index = global_zone_set_index;
+    state->active_structure_bsp_mask = g_active_structure_bsp_mask;
+    state->active_designer_zone_mask = g_active_designer_zone_mask;
+    state->touched_structure_bsp_mask = g_touched_structure_bsp_mask;
+    state->active_cinematic_zone_mask = g_active_cinematic_zone_mask;
+    state->touched_cinematic_zone_mask = g_touched_cinematic_zone_mask;
+
+    const unsigned int ticks = (unsigned int)game_time_globals->time;
+    game_state_lock_and_halt_render_thread(0);
+    port_saved_games_compress_and_store(
+        header, sizeof(s_game_state_header),
+        game_state_globals.game_state_buffer, k_game_state_file_size,
+        PORT_SAVE_KIND_CHECKPOINT, 0, ticks, 0, 0);
+    game_state_unlock_and_resume_render_thread(0);
+}
 #endif
 
 void game_state_initialize_for_new_map()
@@ -1443,6 +1485,26 @@ void game_state_revert(unsigned long flags)
     {
         s_game_state_header header;
         memcpy(&header, &game_state_globals.headers[game_state_globals.index], sizeof(header));
+#if !defined(_XBOX) || defined(__clang__)
+        // If campaign difficulty was changed live in the Pause Menu after the last checkpoint was saved,
+        // game_options_match() would otherwise reject the checkpoint and force main_globals.reset_map = true
+        // (restarting the entire mission!). Temporarily align live difficulty to the checkpoint header so the
+        // revert succeeds cleanly, then re-apply the player's chosen live difficulty right after.
+        bool restore_live_difficulty = false;
+        short desired_live_difficulty = 1;
+        game_globals_storage *live_game = tls_game_globals();
+        if (live_game && game_state_is_local_saveable_campaign(&live_game->options) &&
+            header.game_options.game_mode == 1 &&
+            header.game_options.campaign_difficulty >= 0 && header.game_options.campaign_difficulty < 4 &&
+            live_game->options.campaign_difficulty != header.game_options.campaign_difficulty)
+        {
+            restore_live_difficulty = true;
+            desired_live_difficulty = live_game->options.campaign_difficulty;
+            live_game->options.campaign_difficulty = header.game_options.campaign_difficulty;
+            if (s_game_state_header *cur_hdr = game_state_current_header())
+                cur_hdr->game_options.campaign_difficulty = header.game_options.campaign_difficulty;
+        }
+#endif
         if (game_state_header_valid(&header) && game_state_prepare_game_from_header(&header, true, false, 0) &&
             game_state_header_matches(game_state_current_header(), &header))
         {
@@ -1481,6 +1543,16 @@ void game_state_revert(unsigned long flags)
                 reverted = true;
             }
         }
+#if !defined(_XBOX) || defined(__clang__)
+        if (restore_live_difficulty)
+        {
+            if (game_globals_storage *g = tls_game_globals())
+                g->options.campaign_difficulty = desired_live_difficulty;
+            if (s_game_state_header *cur_hdr = game_state_current_header())
+                cur_hdr->game_options.campaign_difficulty = desired_live_difficulty;
+            network_squad_session_set_campaign_difficulty((e_campaign_difficulty_level)desired_live_difficulty);
+        }
+#endif
     }
     if (!reverted)
     {
