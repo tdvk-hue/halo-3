@@ -85,6 +85,7 @@
 #include "saved_games/campaign_autosave.h"
 #if !defined(_XBOX) || defined(__clang__)
 #include "port_campaign_saves.h"
+#include "networking/logic/network_banhammer.h"
 #endif
 
 enum e_network_game_privacy;
@@ -251,6 +252,12 @@ extern "C" bool user_interface_networking_has_matching_saved_game(e_controller_i
 
 extern "C" void user_interface_networking_delete_squad_saved_games(e_controller_index fallback_controller)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    port_campaign_saves_clear_pending();
+    __lwsync();
+    _InterlockedExchange(&g_user_interface_globals.active_controller.value, -1);
+    ++g_saved_game_personal_storage_generation;
+#endif
     const long max_coop_players = saved_game_files_get_max_coop_players();
     if (user_interface_squad_exists())
     {
@@ -291,18 +298,68 @@ e_controller_index user_interface_networking_get_saved_game_controller(void)
     long local_players = user_interface_squad_get_local_player_count();
     if (total_players >= 1 && total_players <= max_coop_players && local_players == total_players)
     {
+#if !defined(_XBOX) || defined(__clang__)
         if (port_campaign_saves_has_pending())
         {
-            for (long player_index = 0; player_index < 16; player_index++)
+            static char cached_pending_id[PORT_CAMPAIGN_SAVE_ID_MAX];
+            static unsigned int cached_pending_gen = 0;
+            static int cached_pending_valid = 0;
+            static port_campaign_save_meta cached_pending_meta;
+
+            char pending_id[PORT_CAMPAIGN_SAVE_ID_MAX];
+            unsigned int gen = port_campaign_saves_generation();
+            if (port_campaign_saves_get_pending(pending_id, sizeof(pending_id)))
             {
-                if (user_interface_squad_is_player_valid(player_index))
+                if (cached_pending_gen != gen || strcmp(cached_pending_id, pending_id) != 0)
                 {
-                    e_controller_index ctrl = user_interface_squad_get_controller_index(player_index);
-                    if (ctrl != k_no_controller)
-                        return ctrl;
+                    cached_pending_gen = gen;
+                    strncpy(cached_pending_id, pending_id, sizeof(cached_pending_id) - 1);
+                    cached_pending_id[sizeof(cached_pending_id) - 1] = 0;
+                    cached_pending_valid = port_campaign_saves_find(pending_id, &cached_pending_meta) ? 1 : 0;
+                }
+                bool matches_session = false;
+                e_campaign_id campaign_id;
+                e_map_id map_id;
+                if (cached_pending_valid && cached_pending_meta.player_count == total_players &&
+                    network_life_cycle_session_get_map(&campaign_id, &map_id))
+                {
+                    e_campaign_difficulty_level difficulty = user_interface_game_settings_get_campaign_difficulty();
+                    short insertion_point = (short)network_banhammer_find_cheaters_in_current_session();
+                    long primary_skulls = network_life_cycle_session_get_primary_skulls();
+                    long secondary_skulls = network_life_cycle_session_get_global_map_precache_status();
+                    if ((int)campaign_id == cached_pending_meta.campaign_id &&
+                        (int)map_id == cached_pending_meta.map_id &&
+                        (int)difficulty == cached_pending_meta.difficulty &&
+                        (int)insertion_point == cached_pending_meta.insertion_point &&
+                        (unsigned int)primary_skulls == cached_pending_meta.primary_skulls &&
+                        (unsigned int)secondary_skulls == cached_pending_meta.secondary_skulls)
+                    {
+                        matches_session = true;
+                    }
+                }
+                if (matches_session)
+                {
+                    for (long player_index = 0; player_index < 16; player_index++)
+                    {
+                        if (user_interface_squad_is_player_valid(player_index))
+                        {
+                            e_controller_index ctrl = user_interface_squad_get_controller_index(player_index);
+                            if (ctrl != k_no_controller)
+                                return ctrl;
+                        }
+                    }
+                }
+                else
+                {
+                    // Lobby mission, rally point, difficulty, skulls, or player count changed:
+                    // drop the stale pending save so starting launches the new settings cleanly.
+                    port_campaign_saves_clear_pending();
+                    __lwsync();
+                    _InterlockedExchange(&g_user_interface_globals.active_controller.value, -1);
                 }
             }
         }
+#endif
         for (long player_index = 0; player_index < 16; player_index++)
         {
             if (user_interface_squad_is_player_valid(player_index))
