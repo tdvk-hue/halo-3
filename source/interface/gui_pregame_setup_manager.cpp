@@ -43,6 +43,8 @@
 #include "multithreading/threads.h"
 #include "interface/user_interface_controller.h"
 #include "interface/controller_inline.h"
+#include "main/levels.h"
+#include "interface/c_player_profile.h"
 #include "multithreading/synchronized_value.h"
 #include "memory/data_types.h"
 #include "interface/user_interface_sound_effect_types.h"
@@ -675,6 +677,59 @@ extern "C" void gui_pregame_setup_manager_apply_pending_setup(c_gui_pregame_setu
                             break;
                         }
                     }
+                }
+            }
+            // When no active checkpoint save exists for this party, if this mission is the
+            // party's current unfinished frontier mission (not yet completed and next mission
+            // still locked), default to the highest unlocked Rally Point instead of Mission Start.
+            short level_index = levels_get_campaign_map_index(campaign_id, map_id);
+            if (level_index >= 0 && level_index < 32)
+            {
+                bool mission_done = false;
+                for (long controller_index = 0; controller_index < 4; controller_index++)
+                {
+                    c_controller_interface *controller = controller_get((e_controller_index)controller_index);
+                    if (!controller->in_use())
+                        continue;
+                    const c_player_profile_interface *profile =
+                        ((s_controller *)controller)->get_player_profile_interface();
+                    if (!profile)
+                        continue;
+                    if (profile->campaign.map_completed_flags[0][level_index] != 0 ||
+                        profile->campaign.map_completed_flags[1][level_index] != 0 ||
+                        (level_index + 1 < 32 &&
+                         (profile->campaign.campaign_map_unlocked[0] & (1ul << (level_index + 1))) != 0))
+                    {
+                        mission_done = true;
+                        break;
+                    }
+                }
+                levels_insertion_datum insertion_info;
+                if (!mission_done && levels_try_and_get_insertion(map_id, &insertion_info))
+                {
+                    short best_insertion = 0;
+                    for (long controller_index = 0; controller_index < 4; controller_index++)
+                    {
+                        c_controller_interface *controller = controller_get((e_controller_index)controller_index);
+                        if (!controller->in_use())
+                            continue;
+                        const c_player_profile_interface *profile =
+                            ((s_controller *)controller)->get_player_profile_interface();
+                        if (!profile)
+                            continue;
+                        for (short ins = (short)(insertion_info.insertion_count - 1); ins > best_insertion; --ins)
+                        {
+                            if (ins >= 4)
+                                continue;
+                            long bit = (long)level_index * 4 + ins;
+                            if ((profile->campaign.campaign_map_completion[bit >> 5] & (1ul << (bit & 31))) != 0)
+                            {
+                                best_insertion = ins;
+                                break;
+                            }
+                        }
+                    }
+                    insertion_point = (unsigned short)best_insertion;
                 }
             }
         }
