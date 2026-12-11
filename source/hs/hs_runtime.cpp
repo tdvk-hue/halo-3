@@ -41,6 +41,8 @@ extern "C"
 #include "ai/command_script_data.h"
 #include "cache/restricted_memory.h"
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <ppcintrinsics.h>
 #include "ai/command_script_types.h"
 #include "cache/restricted_memory_registration.h"
@@ -795,6 +797,7 @@ static __forceinline void hs_runtime_update_setup_script_context(long thread_ind
         }
     }
 }
+extern "C" int port_storage_data_file(const char *name, char host_path[1024]);
 void hs_runtime_update(void)
 {
     if (g_hs_runtime_globals->initialized)
@@ -827,6 +830,70 @@ void hs_runtime_update(void)
             hs_runtime_update_clear_script_context();
         }
         object_lists_dispose_empty_lists();
+#if !defined(_XBOX) || defined(__clang__)
+        // Optional one-shot HaloScript trigger from <data>/run_script_once.txt ("<map_id> <script_name>").
+        // Checked once per map session (at tick >= 5), deleted immediately before execution.
+        {
+            static long s_last_checked_time = -1;
+            const bool new_session = (s_last_checked_time < 0) || (time < s_last_checked_time);
+            if (new_session && time >= 5 && global_scenario_index != -1 &&
+                tls_game_globals()->options.game_mode == 1)
+            {
+                s_last_checked_time = time;
+                char trigger_path[1024];
+                if (port_storage_data_file("run_script_once.txt", trigger_path))
+                {
+                    FILE *fp = fopen(trigger_path, "r");
+                    if (fp)
+                    {
+                        char line[128];
+                        line[0] = 0;
+                        if (fgets(line, sizeof(line), fp))
+                        {
+                            fclose(fp);
+                            char *sp = strchr(line, ' ');
+                            if (sp)
+                            {
+                                *sp++ = 0;
+                                long want_map = strtol(line, 0, 10);
+                                char *nl = sp;
+                                while (*nl && *nl != '\r' && *nl != '\n' && *nl != ' ' && *nl != '\t')
+                                    ++nl;
+                                *nl = 0;
+                                if ((long)tls_game_globals()->options.map_id == want_map && sp[0] != 0)
+                                {
+                                    remove(trigger_path);
+                                    scenario *sc = global_scenario_get();
+                                    if (sc && sc->scripts.address && sc->scripts.count > 0)
+                                    {
+                                        s_hs_script_definition *scripts =
+                                            (s_hs_script_definition *)sc->scripts.address;
+                                        for (long si = 0; si < sc->scripts.count; ++si)
+                                        {
+                                            if (strcmp(scripts[si].name, sp) == 0 &&
+                                                scripts[si].root_expression != -1)
+                                            {
+                                                hs_runtime_evaluate(scripts[si].root_expression, false, false);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else
+                        {
+                            fclose(fp);
+                        }
+                    }
+                }
+            }
+            else if (time > s_last_checked_time)
+            {
+                s_last_checked_time = time;
+            }
+        }
+#endif
     }
 }
 
