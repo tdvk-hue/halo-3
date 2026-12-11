@@ -738,7 +738,51 @@ static void signin_items(unsigned long user, guide_item *items, int *count)
     if (!guest_only)
         add_live_signin(user, &info, items, count);
     const unsigned long profiles = port_profile_count();
-    for (unsigned long i = 0; i < profiles && *count < GUIDE_ITEMS - 4 && !guest_only; i++) {
+    unsigned long order[PORT_PROFILE_CATALOG_MAX];
+    const unsigned long n_profiles = profiles < PORT_PROFILE_CATALOG_MAX ? profiles : PORT_PROFILE_CATALOG_MAX;
+    for (unsigned long k = 0; k < n_profiles; k++)
+        order[k] = k;
+    // Order profiles for this controller slot:
+    //   0) already signed in on this controller
+    //   1) available profiles sorted by slot frequency DESC, recency DESC, overall frequency DESC, custom profile first
+    //   2) profiles already signed in on another controller (disabled)
+    for (unsigned long k = 1; k < n_profiles; k++) {
+        const unsigned long cur = order[k];
+        const long cur_on = port_profile_signed_in_on(cur);
+        const int cur_tier = cur_on == (long)user ? 0 : cur_on < 0 ? 1 : 2;
+        unsigned long cur_sc = 0, cur_ss = 0, cur_tc = 0;
+        port_profile_usage(user, cur, &cur_sc, &cur_ss, &cur_tc);
+        const int cur_custom = port_profile_is_custom(cur);
+        unsigned long j = k;
+        while (j > 0) {
+            const unsigned long prev = order[j - 1];
+            const long prev_on = port_profile_signed_in_on(prev);
+            const int prev_tier = prev_on == (long)user ? 0 : prev_on < 0 ? 1 : 2;
+            int before = 0;
+            if (cur_tier != prev_tier) {
+                before = cur_tier < prev_tier;
+            } else if (cur_tier == 1) {
+                unsigned long prev_sc = 0, prev_ss = 0, prev_tc = 0;
+                port_profile_usage(user, prev, &prev_sc, &prev_ss, &prev_tc);
+                const int prev_custom = port_profile_is_custom(prev);
+                if (cur_sc != prev_sc)
+                    before = cur_sc > prev_sc;
+                else if (cur_ss != prev_ss)
+                    before = cur_ss > prev_ss;
+                else if (cur_tc != prev_tc)
+                    before = cur_tc > prev_tc;
+                else if (cur_custom != prev_custom)
+                    before = cur_custom > prev_custom;
+            }
+            if (!before)
+                break;
+            order[j] = prev;
+            j--;
+        }
+        order[j] = cur;
+    }
+    for (unsigned long k = 0; k < n_profiles && *count < GUIDE_ITEMS - 4 && !guest_only; k++) {
+        const unsigned long i = order[k];
         guide_item *item = &items[(*count)++];
         item->id = GUIDE_ITEM_PROFILE;
         item->arg = i;

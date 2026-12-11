@@ -92,6 +92,11 @@ unsigned long port_profile_count(void);
 int port_profile_get(unsigned long index, char gamertag[PORT_PROFILE_GAMERTAG_MAX + 1], unsigned long long *xuid);
 // The user profile `index` is signed in on, -1 when none.
 long port_profile_signed_in_on(unsigned long index);
+// 1 when profile `index` is a created (non-built-in) profile, 0 otherwise.
+int port_profile_is_custom(unsigned long index);
+// Sign-in frequency and recency sequence for profile `index` on controller `user_index` (and across all slots).
+void port_profile_usage(unsigned long user_index, unsigned long index, unsigned long *slot_count,
+                        unsigned long *slot_seq, unsigned long *total_count);
 // Whether `gamertag` is one a console accepts: 1..15 letters, digits and spaces, starting with a letter, not ending in a
 // space, no two spaces in a row.
 int port_profile_gamertag_valid(const char *gamertag);
