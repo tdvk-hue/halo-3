@@ -25,6 +25,9 @@
 #include "interface/user_interface_session.h"
 #include "saved_games/saved_game_files.h"
 #include "saved_games/campaign_autosave.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_campaign_saves.h"
+#endif
 #include "interface/gui_screens/campaign/gui_screen_campaign_select_level.h"
 #include "saved_games/content_catalogue.h"
 #include "interface/c_gui_bitmap_widget.h"
@@ -377,6 +380,9 @@ extern "C" void gui_screen_campaign_select_level_handle_selection(c_gui_screen_c
                 break;
             }
             case 1:
+#if !defined(_XBOX) || defined(__clang__)
+                port_campaign_saves_clear_pending();
+#endif
                 g_pregame_setup_manager.set_selected_item((e_controller_index)controller_index,
                                                           (const c_gui_selected_item *)&item, false, -1);
                 gui_screen_campaign_select_level_transition_out(screen, 0, true);
