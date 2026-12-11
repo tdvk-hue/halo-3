@@ -11,6 +11,7 @@
 #include "rasterizer/rasterizer_render_globals_types.h"
 #include "rasterizer/rasterizer_dx9_dynamic_geometry.h"
 #include "interface/interface_globals.h"
+#include "port_dynamic_splitscreen.h"
 
 namespace
 {
@@ -113,6 +114,20 @@ void interface_splitscreen_render(void)
         }
         case 2:
         {
+            short dynamic_y = 0;
+            int divider_mode = dynamic_splitscreen_get_divider_y(height, &dynamic_y);
+            if (divider_mode < 0)
+                return;
+            if (divider_mode > 0)
+            {
+                short top = (short)(dynamic_y - 1);
+                short bottom = (short)(dynamic_y + 1);
+                if (top < 0) top = 0;
+                if (bottom > height) bottom = height;
+                if (bottom > top)
+                    interface_splitscreen_draw_rectangle(top, 0, bottom, width);
+                return;
+            }
             long half_height = screen_height >> 1;
             interface_splitscreen_draw_rectangle((short)(half_height - 1), 0, (short)(screen_height - half_height + 1),
                                                  width);

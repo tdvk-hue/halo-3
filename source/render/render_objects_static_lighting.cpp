@@ -1161,6 +1161,7 @@ static __forceinline unsigned long render_objects_static_lighting_fade_split_vie
 }
 
 extern "C" int __cdecl port_config_splitscreen_full_quality(void);
+#include "port_dynamic_splitscreen.h"
 extern "C" void render_object_compute_fade(long object_index, float distance, unsigned char *__restrict fade)
 {
     fade[0] = 0;
@@ -1194,7 +1195,7 @@ extern "C" void render_object_compute_fade(long object_index, float distance, un
     {
         float scale;
         if (!render_objects_static_lighting_fade_cinematic() && !players_globals->suppressed &&
-            player_mapping_globals->local_player_count > 1 && !port_config_splitscreen_full_quality() &&
+            player_mapping_globals->local_player_count > 1 && !port_config_splitscreen_full_quality() && dynamic_splitscreen_active() != 2 &&
             render_objects_static_lighting_fade_split_view(player_mapping_globals->local_player_count))
         {
             scale = g_game_tuning_globals.values[object_type] * g_player_render_tuning.distance_scale;

@@ -51,6 +51,7 @@ enum port_setting {
     PORT_SETTING_SPLITSCREEN_QUALITY, // [display] splitscreen_quality HALO3_SPLITSCREEN_QUALITY 0 | 1            (live)
     PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD, // [display] splitscreen_symmetric_hud HALO3_SPLITSCREEN_SYMMETRIC_HUD (live)
     PORT_SETTING_LANGUAGE,      // [display] language       HALO3_LANGUAGE       auto | en | fr | de | es | es-mx | it | pt | ja | ko | zh-tw | zh-cn
+    PORT_SETTING_DYNAMIC_SPLITSCREEN, // [display] dynamic_splitscreen HALO3_DYNAMIC_SPLITSCREEN 0 | 1 (live)
     PORT_SETTING_AUDIO_BACKEND, // [audio]   backend        HALO3_AUDIO_BACKEND  auto | null | pulse | alsa | pipe | wasapi | winmm
     PORT_SETTING_MIC_DEVICE,    // [audio]   microphone     HALO3_MIC_DEVICE     off | default | <device id>      (live)
     PORT_SETTING_LAN,           // [network] lan            HALO3_LAN            1 | 0
@@ -137,6 +138,7 @@ PORT_MS_ABI unsigned int port_config_antialiasing(void); // 0 off, 1 fxaa, 2 sma
 PORT_MS_ABI unsigned int port_config_shadow_resolution(void); // 512 original, 1024 high, 2048 ultra (restart)
 PORT_MS_ABI int port_config_splitscreen_full_quality(void); // 0 original console reductions, 1 full quality
 PORT_MS_ABI int port_config_splitscreen_symmetric_hud(void); // 0 retail TV overscan, 1 symmetric per viewport
+PORT_MS_ABI int port_config_dynamic_splitscreen(void); // 0 classic fixed split, 1 expand survivor while waiting to respawn
 PORT_MS_ABI int port_config_coop_4p(void);     // 1 on, 0 off
 PORT_MS_ABI int port_config_visual_deterministic(void); // HALO3_VISUAL_DETERMINISTIC=1: freeze wall-clock HUD/radar/particle RNG for visual tests
 PORT_MS_ABI int port_config_fast_sim(void);             // HALO3_FAST_SIM=1: headless 10x accelerated simulation test mode

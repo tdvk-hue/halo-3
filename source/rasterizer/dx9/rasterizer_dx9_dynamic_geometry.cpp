@@ -1,3 +1,4 @@
+#include "port_dynamic_splitscreen.h"
 extern "C"
 {
     float g_rasterizer_tiling_alpha = 1.9500000476837158f;
@@ -1167,13 +1168,32 @@ void rasterizer_render_displacement_pass(const rectangle2d *bounds, s_displaceme
         screen_constants.i = 1.0f / (float)((*bounds_reference)->x1 - (*bounds_reference)->x0);
         screen_constants.j = 1.0f / (float)((*bounds_reference)->y1 - (*bounds_reference)->y0);
         rasterizer_tiling_get_scale(&screen_constants.k, &screen_constants.l);
-        c_rasterizer::set_pixel_shader_constant(203, 1, &screen_constants);
 
         real_vector4d texture_constants;
         texture_constants.i = 0.0f;
         texture_constants.j = 0.0f;
         texture_constants.k = 1.0f;
         texture_constants.l = 1.0f;
+#if !defined(_XBOX) || defined(__clang__)
+        // During dynamic split-screen transitions, surface 13 (ldr_buffer) is full render_globals size
+        // while the living player renders into the top-left sub-rect (*bounds_reference). Use full surface
+        // reciprocal dimensions so pixel.position.xy maps 1:1 into surface 13 without vertical stretching/tearing.
+        if (dynamic_splitscreen_active() == 1 &&
+            c_rasterizer::render_globals.width > 0 && c_rasterizer::render_globals.height > 0 &&
+            ((*bounds_reference)->x1 < (short)c_rasterizer::render_globals.width ||
+             (*bounds_reference)->y1 < (short)c_rasterizer::render_globals.height))
+        {
+            const float full_w = (float)c_rasterizer::render_globals.width;
+            const float full_h = (float)c_rasterizer::render_globals.height;
+            screen_constants.i = 1.0f / full_w;
+            screen_constants.j = 1.0f / full_h;
+            texture_constants.i = (float)(*bounds_reference)->x0 / full_w;
+            texture_constants.j = (float)(*bounds_reference)->y0 / full_h;
+            texture_constants.k = (float)(*bounds_reference)->x1 / full_w;
+            texture_constants.l = (float)(*bounds_reference)->y1 / full_h;
+        }
+#endif
+        c_rasterizer::set_pixel_shader_constant(203, 1, &screen_constants);
         c_rasterizer::set_pixel_shader_constant(204, 1, &texture_constants);
 
         if (motion_blur)

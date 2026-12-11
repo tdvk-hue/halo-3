@@ -9,6 +9,9 @@
 #include "rasterizer/rasterizer_shader_gpr_globals.h"
 #include "rasterizer/rasterizer_tiling_globals.h"
 #include "visibility/visible_items_types.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_dynamic_splitscreen.h"
+#endif
 #include "visibility/visible_items.h"
 #include "objects/light_globals.h"
 #include "render/render_texture_camera_globals.h"
@@ -845,6 +848,15 @@ void c_player_view::setup_camera(long user, long count, long index, long control
         window_type = user + 63;
         break;
     }
+    long effective_window_count = count;
+#if !defined(_XBOX) || defined(__clang__)
+    if (count == 2)
+    {
+        dynamic_splitscreen_setup_view(user, &camera->fullscreen_pixel_bounds, &camera->fullscreen_title_safe_pixel_bounds,
+            &camera->window_pixel_bounds, &camera->window_title_safe_pixel_bounds, &camera->window_offset.x,
+            &camera->window_offset.y, &antialiasing_mode, &window_type, &effective_window_count);
+    }
+#endif
     render_view_initialize_camera(camera, observer);
     if (observer)
     {
@@ -861,7 +873,7 @@ void c_player_view::setup_camera(long user, long count, long index, long control
     memcpy(&render_camera_state, camera, sizeof(*camera));
     memcpy(&render_projection_state, projection, sizeof(*projection));
     user_index = user;
-    window_count = count;
+    window_count = effective_window_count;
     window_index = index;
     view_index = controller;
     controller_index = user_interface_controller_get_rumble_enabled(view_index);
@@ -1127,7 +1139,14 @@ extern "C" void render_player_view_setup_first_person_camera(c_first_person_view
     // resolution the screen is wider than 1.8 (21:9) or narrower (16:9), so the test is against the screen itself.
     const float split_aspect_ratio =
         (float)c_rasterizer::render_globals.width / (float)c_rasterizer::render_globals.height;
-    if (width > 0.0001f)
+    float dynamic_fp_scale = 0.0f;
+    c_player_view *current_view = c_player_view::get_current();
+    if (current_view && dynamic_splitscreen_get_fp_fov_scale(current_view->user_index,
+            camera->window_pixel_bounds.y0 > 0 ? 0.7f : 0.73f, c_first_person_view::m_fov_scale, &dynamic_fp_scale))
+    {
+        camera->vertical_field_of_view *= dynamic_fp_scale;
+    }
+    else if (width > 0.0001f)
     {
         if ((float)(camera->window_pixel_bounds.x1 - camera->window_pixel_bounds.x0) / width > split_aspect_ratio)
         {

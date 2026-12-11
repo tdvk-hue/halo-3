@@ -249,6 +249,9 @@ c_curved_hud_test::c_curved_hud_test()
         m_horizontal_angle =
             (float)((1.0 - amount) * 0.017453292f + g_chud_draw_globals.curvature_info->field_of_view * amount);
         m_aspect_ratio = g_chud_draw_globals.curvature_info->aspect_ratio;
+        float virtual_h = (float)g_chud_draw_globals.curvature_info->virtual_height;
+        if (virtual_h > 0.0f && g_chud_draw_globals.height > 0.0f && fabsf(g_chud_draw_globals.height - virtual_h) > 0.5f)
+            m_aspect_ratio *= virtual_h / g_chud_draw_globals.height;
         m_distance = (float)(g_chud_draw_globals.curvature_info->depth_offset * amount - (1.0 - amount) * 0.9f);
     }
     m_corner_tangents.i = (float)tan(m_aspect_ratio * m_horizontal_angle);
