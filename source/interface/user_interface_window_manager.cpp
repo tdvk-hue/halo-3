@@ -223,6 +223,7 @@ static_assert(sizeof(void *) != 4 || ((sizeof(c_gui_dialog_screen_widget) == 684
 #include "interface/gui_screens/start_menu/panes/game_saved_film/start_menu_game_saved_film.h"
 #include "interface/gui_screens/start_menu/panes/settings_controls/start_menu_settings_controls.h"
 #include "port_start_menu_settings.h"
+#include "port_campaign_saves.h"
 c_gui_screen_widget *port_allocate_settings_pane(long name);
 #include "interface/gui_screens/start_menu/panes/settings_controls_button/start_menu_settings_controls_button.h"
 #include "interface/gui_screens/start_menu/panes/settings_controls_thumbstick/start_menu_settings_controls_thumbstick.h"
@@ -1821,6 +1822,8 @@ c_gui_screen_widget *c_window_manager::load_screen(e_controller_index controller
             long screen_name = message->get_screen_name();
             if (port_settings_is_pane(screen_name))
                 screen = port_allocate_settings_pane(screen_name);
+            else if (port_saved_games_is_screen(screen_name))
+                screen = port_allocate_saved_games_screen(screen_name);
             else if (named_screen_defined_in_code(screen_name))
                 screen = window_manager->allocate_named_screen(screen_name);
             else

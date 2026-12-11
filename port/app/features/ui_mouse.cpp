@@ -22,6 +22,7 @@
 #include "d3d/vulkan_device.h"
 #include "input/pointer_viewport.h"
 #include "port_start_menu_settings.h"
+#include "port_campaign_saves.h"
 #include "input/input_abstraction_keyboard.h"
 #include "xam/guide.h"
 #include "xam/xam_ui.h"
@@ -229,7 +230,35 @@ bool handle_pointer(c_gui_screen_widget *screen, e_window_index window, const po
     auto *list = focused ? gui_widget_get_parent_list_widget(focused) : nullptr;
     auto *root = list && list->is_submenu() ? static_cast<c_gui_widget *>(list) : screen;
     const bool inside = locate_pointer(event, window, hit);
-    auto *item = inside ? find_row(root, hit, port_settings_is_pane(screen->get_name())) : nullptr;
+    if (inside && root == screen) {
+        if (c_gui_widget *saved_btn = screen->get_child_widget(_gui_text_widget, PORT_SAVED_GAMES_LOBBY_ROW_ID)) {
+            if (saved_btn->get_visible() && contains(saved_btn, hit)) {
+                if (list && !list->is_submenu()) {
+                    long idx = 0;
+                    for (c_gui_widget *c = list->get_children(); c; c = c->get_next()) {
+                        if (c->m_type == _gui_list_item_widget) {
+                            if (idx == 2) {
+                                auto *mi = static_cast<c_gui_list_item_widget *>(c);
+                                if (screen->get_focused_widget() != mi)
+                                    screen->transfer_focus_to_list(list, mi->get_element_handle(), true, true);
+                                break;
+                            }
+                            ++idx;
+                        }
+                    }
+                }
+                port_lobby_saved_games_set_focused(true);
+                if (event.action == port_ui_mouse_choose) {
+                    controller_event(_event_type_button_press, (e_controller_component)4); // open Saved Games
+                    return true;
+                }
+                return true;
+            }
+        }
+    }
+    auto *item = inside ? find_row(root, hit, port_settings_is_pane(screen->get_name()) || port_saved_games_is_screen(screen->get_name())) : nullptr;
+    if (item && port_lobby_saved_games_is_focused())
+        port_lobby_saved_games_set_focused(false);
     if (!item && inside && root == screen && event.action != port_ui_mouse_move && handle_tab_title(screen, hit, event.action))
         return true;
     if (item && focused != item) {

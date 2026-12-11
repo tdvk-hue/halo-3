@@ -49,6 +49,11 @@
 #include "memory/memory_pool.h"
 #include "saved_games/saved_game_files.h"
 #include "saved_games/campaign_autosave.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_campaign_saves.h"
+#include "game/game_save.h"
+#include "networking/logic/network_session_interface.h"
+#endif
 #include "memory/crc.h"
 #include "tag_files/file_reference.h"
 #include "interface/c_gui_screen_widget.h"
@@ -349,6 +354,118 @@ extern "C" bool game_state_write_live_snapshot_for_exit(void)
     game_state_unlock_and_resume_render_thread(0);
     return true;
 }
+
+#if !defined(_XBOX) || defined(__clang__)
+static void game_state_copy_ascii_w(const char *src, wchar_t *dst, long cap)
+{
+    if (!dst || cap <= 0) return;
+    long i = 0;
+    if (src) {
+        while (src[i] && i + 1 < cap) { dst[i] = (wchar_t)(unsigned char)src[i]; ++i; }
+    }
+    dst[i] = 0;
+}
+
+extern "C" bool game_state_write_manual_snapshot_to_library(wchar_t *status_out, long status_cap)
+{
+    if (g_game_state_async_file_state.async_save_address != 0)
+        game_state_wait_for_async_save(g_game_state_async_file_state.async_save_address);
+    saved_game_files_wait_for_async_autosave(-1);
+
+    game_globals_storage *game = tls_game_globals();
+    if (!game_in_progress() || !game || !game_state_is_local_saveable_campaign(&game->options)) {
+        if (status_out && status_cap > 0)
+            game_state_copy_ascii_w("Unavailable in online co-op.", status_out, status_cap);
+        return false;
+    }
+    if (!game || game->options.game_mode != 1 || game->lost || game->game_finished ||
+        main_globals.revert_map || main_globals.reset_map ||
+        (tls_cinematic_globals() != 0 && tls_cinematic_globals()->in_progress))
+    {
+        if (status_out && status_cap > 0)
+            game_state_copy_ascii_w("Cannot save during cutscene or transition.", status_out, status_cap);
+        return false;
+    }
+
+    unsigned char any_dead = 0, all_dead = 0;
+    players_death_status_calculate(&any_dead, &all_dead);
+    bool safe_live = (all_dead == 0) && game_safe_to_save_internal(false);
+
+    if (safe_live) {
+        s_game_state_header *header = game_state_current_header();
+        if (header && game_state_header_valid(header)) {
+            s_scenario_game_state *state = &header->scenario.state;
+            state->flags = 1;
+            state->zone_set_index = global_zone_set_index;
+            state->active_structure_bsp_mask = g_active_structure_bsp_mask;
+            state->active_designer_zone_mask = g_active_designer_zone_mask;
+            state->touched_structure_bsp_mask = g_touched_structure_bsp_mask;
+            state->active_cinematic_zone_mask = g_active_cinematic_zone_mask;
+            state->touched_cinematic_zone_mask = g_touched_cinematic_zone_mask;
+
+            const unsigned int ticks = (game_time_globals && game_time_globals->initialized)
+                ? (unsigned int)game_time_globals->time : 0u;
+            game_state_lock_and_halt_render_thread(0);
+            bool ok = port_saved_games_compress_and_store(
+                header, sizeof(s_game_state_header),
+                game_state_globals.game_state_buffer, k_game_state_file_size,
+                PORT_SAVE_KIND_MANUAL, 0, ticks, 0, 0);
+            game_state_unlock_and_resume_render_thread(0);
+            if (ok) {
+                if (status_out && status_cap > 0)
+                    game_state_copy_ascii_w("Manual save created (exact live position)!", status_out, status_cap);
+                return true;
+            }
+        }
+    }
+
+    // Fallback when player is airborne / in danger / dead: safely store the last verified in-memory checkpoint.
+    if (g_game_state_async_file_state.memory_save_address != 0 &&
+        game_state_verify_hash((s_game_state_header *)g_game_state_async_file_state.memory_save_address, false))
+    {
+        // Stamp the checkpoint's own tick (last_time) so a subsequent Save & Quit at the current tick is not deduped away.
+        const unsigned int ticks = (game_state_globals.last_time > 0)
+            ? (unsigned int)game_state_globals.last_time : 0u;
+        bool ok = port_saved_games_compress_and_store(
+            g_game_state_async_file_state.memory_save_address, sizeof(s_game_state_header),
+            g_game_state_async_file_state.memory_save_address, k_game_state_file_size,
+            PORT_SAVE_KIND_MANUAL, 0, ticks, 0, 0);
+        if (ok) {
+            if (status_out && status_cap > 0)
+                game_state_copy_ascii_w("Manual save created (last safe checkpoint)!", status_out, status_cap);
+            return true;
+        }
+    }
+
+    if (status_out && status_cap > 0)
+        game_state_copy_ascii_w("Wait for a safe moment or checkpoint to save.", status_out, status_cap);
+    return false;
+}
+
+extern "C" bool game_state_set_live_campaign_difficulty(long difficulty)
+{
+    if (difficulty < 0 || difficulty > 3)
+        return false;
+    game_globals_storage *game = tls_game_globals();
+    if (!game || !game_state_is_local_saveable_campaign(&game->options))
+        return false;
+    game->options.campaign_difficulty = (short)difficulty;
+    s_game_state_header *hdr = game_state_current_header();
+    if (hdr)
+        hdr->game_options.campaign_difficulty = (short)difficulty;
+    network_squad_session_set_campaign_difficulty((e_campaign_difficulty_level)difficulty);
+    return true;
+}
+
+extern "C" long game_state_get_live_campaign_difficulty(void)
+{
+    game_globals_storage *game = tls_game_globals();
+    if (!game || game->options.game_mode != 1)
+        return 1;
+    long d = game->options.campaign_difficulty;
+    return (d >= 0 && d <= 3) ? d : 1;
+}
+#endif
 
 void game_state_initialize_for_new_map()
 {
@@ -1509,7 +1626,10 @@ extern "C" void game_state_process_pending_changes()
             else
             {
                 if (tls_game_globals() != 0 && game_state_is_local_saveable_campaign(&tls_game_globals()->options))
+                {
                     game_state_delete_campaign_session_autosave(&tls_game_globals()->options);
+                    port_saved_games_notify_mission_completed((int)tls_game_globals()->options.map_id);
+                }
                 bool advanced_to_next_level = false;
                 if (simulation_starting_up() && tls_game_globals()->options.game_mode == 1)
                     advanced_to_next_level = main_game_goto_next_level();

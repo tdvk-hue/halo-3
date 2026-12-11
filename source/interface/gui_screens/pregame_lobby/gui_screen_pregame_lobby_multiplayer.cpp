@@ -1,3 +1,7 @@
+#include "port_campaign_saves.h"
+#include "interface/user_interface_sound.h"
+#include "interface/c_gui_list_widget.h"
+#include "interface/c_gui_list_item_widget.h"
 #include "tag_files/string_ids.h"
 #include "interface/gui_screens/pregame_lobby/gui_screen_pregame_lobby_mapeditor.h"
 #include "interface/gui_screens/pregame_lobby/gui_screen_pregame_lobby_campaign.h"
@@ -116,6 +120,15 @@ bool c_gui_screen_pregame_lobby_multiplayer::handle_controller_input_message(con
 {
     bool handled = false;
     bool in_countdown = ::user_interface_squad_in_or_after_countdown();
+    if (message->get_event_type() == _event_type_button_press && (int)message->get_component() == 4)
+    {
+        if (!in_countdown && ::network_life_cycle_squad_local_peer_is_leader())
+        {
+            port_saved_games_open_from_lobby(
+                message->get_controller(), get_render_window(), m_name, m_screen_index);
+        }
+        return true;
+    }
     if (message->get_event_type() == _event_type_button_press &&
         message->get_component() == _controller_component_button_x)
     {
@@ -157,6 +170,72 @@ bool c_gui_screen_pregame_lobby_campaign::handle_controller_input_message(const 
 {
     bool handled = false;
     bool in_countdown = ::user_interface_squad_in_or_after_countdown();
+    if (!in_countdown && ::network_life_cycle_squad_local_peer_is_leader())
+    {
+        c_gui_widget *focused = m_suppress_focus ? 0 : m_focused_widget;
+        c_gui_list_widget *list = static_cast<c_gui_list_widget *>(
+            get_child_widget(_gui_list_widget, _pregame_lobby_string_lobby_list));
+        bool on_mission_row = false;
+        if (list && focused && focused->m_type == _gui_list_item_widget &&
+            focused->get_parent() == list)
+        {
+            long idx = 0;
+            for (c_gui_widget *c = list->get_children(); c; c = c->get_next())
+            {
+                if (c->m_type == _gui_list_item_widget)
+                {
+                    if (c == focused)
+                    {
+                        on_mission_row = (idx == 2);
+                        break;
+                    }
+                    ++idx;
+                }
+            }
+        }
+        if (on_mission_row)
+        {
+            const long ev = message->get_event_type();
+            if (ev == 4)
+            {
+                if (!port_lobby_saved_games_is_focused())
+                {
+                    port_lobby_saved_games_set_focused(true);
+                    ::user_interface_play_sound(_ui_sound_horizontal_navigation, m_core_definition.sound_override_index);
+                    return true;
+                }
+                port_lobby_saved_games_set_focused(false);
+            }
+            else if (ev == 2)
+            {
+                if (port_lobby_saved_games_is_focused())
+                {
+                    port_lobby_saved_games_set_focused(false);
+                    ::user_interface_play_sound(_ui_sound_horizontal_navigation, m_core_definition.sound_override_index);
+                    return true;
+                }
+            }
+            else if (ev == 1 || ev == 3)
+            {
+                port_lobby_saved_games_set_focused(false);
+            }
+            else if (ev == _event_type_button_press && message->get_component() == 0 &&
+                     port_lobby_saved_games_is_focused())
+            {
+                ::user_interface_play_sound(_ui_sound_a_button, m_core_definition.sound_override_index);
+                port_saved_games_open_from_lobby(
+                    message->get_controller(), get_render_window(), m_name, m_screen_index);
+                return true;
+            }
+        }
+        if (message->get_event_type() == _event_type_button_press && (int)message->get_component() == 4)
+        {
+            ::user_interface_play_sound(_ui_sound_a_button, m_core_definition.sound_override_index);
+            port_saved_games_open_from_lobby(
+                message->get_controller(), get_render_window(), m_name, m_screen_index);
+            return true;
+        }
+    }
     if (message->get_event_type() == _event_type_button_press &&
         message->get_component() == _controller_component_button_x)
     {

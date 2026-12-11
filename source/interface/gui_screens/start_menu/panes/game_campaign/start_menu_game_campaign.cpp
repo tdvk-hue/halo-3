@@ -18,6 +18,21 @@
 #include "interface/user_interface.h"
 #include "saved_games/saved_game_files.h"
 #include "saved_games/campaign_autosave.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "cseries/cseries.h"
+#include "port_campaign_saves.h"
+#include "interface/user_interface_data.h"
+#include "interface/list_widget_definition.h"
+#include "interface/c_gui_widget.h"
+#include "interface/c_gui_text_widget.h"
+#include "interface/user_interface_sound.h"
+#include "interface/c_gui_list_widget.h"
+#include "interface/c_gui_list_item_widget.h"
+#include "interface/user_interface_utilities.h"
+#include "text/ascii_wchar_conversion.h"
+#include "tag_files/string_ids.h"
+#include "tag_files/tag_groups.h"
+#endif
 #include "interface/gui_screens/start_menu/panes/settings/start_menu_settings.h"
 #include "interface/user_interface_messages.h"
 #include "interface/gui_screens/scoreboard/gui_screen_scoreboard.h"
@@ -170,6 +185,277 @@ void c_start_menu_game_campaign::post_initialize()
     return;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+namespace {
+
+static wchar_t g_pause_save_status[160] = { 0 };
+static unsigned long g_pause_last_update_ms = 0;
+static unsigned long g_pause_save_fail_until_ms = 0;
+static long g_pause_saved_tick = -1;
+static long g_pause_saved_map_id = 0;
+
+static bool start_menu_campaign_saved_at_current_tick()
+{
+    game_globals_storage *g = tls_game_globals();
+    const long cur_tick = (game_time_globals && game_time_globals->initialized) ? game_time_globals->time : -1;
+    const long cur_map = g ? g->options.map_id : 0;
+    return cur_tick >= 0 && cur_tick == g_pause_saved_tick && cur_map == g_pause_saved_map_id;
+}
+
+enum {
+    k_virtual_diff = -1,
+    k_virtual_save = -2,
+};
+
+// Reorders Pause Menu rows cleanly so DIFFICULTY and SAVE GAME sit right above SAVE AND QUIT (always last):
+//   REVERT TO LAST SAVE
+//   RESTART MISSION
+//   DIFFICULTY: < NORMAL >
+//   SAVE GAME
+//   SAVE AND QUIT
+class c_pc_start_menu_campaign_data : public c_gui_tag_datasource
+{
+public:
+    explicit c_pc_start_menu_campaign_data(const c_gui_tag_datasource &source) :
+        c_gui_tag_datasource(source),
+        m_native_count(c_gui_tag_datasource::get_current_item_count_internal()),
+        m_display_group(NONE),
+        m_total_count(0)
+    {
+        for (long i = 0; i < m_native_count; ++i) {
+            long name = NONE;
+            if (c_gui_tag_datasource::get_string_id_value(i, _start_menu_string_name, &name) &&
+                name == _start_menu_string_resume)
+            {
+                c_gui_tag_datasource::get_string_id_value(i, 0x10012, &m_display_group);
+                break;
+            }
+        }
+
+        // First: non-quit native items (Resume, Revert to Last Save, Restart Mission, etc.)
+        for (long i = 0; i < m_native_count && m_total_count < 16; ++i) {
+            long name = NONE;
+            c_gui_tag_datasource::get_string_id_value(i, _start_menu_string_name, &name);
+            if (name == _start_menu_string_save_and_quit || name == _start_menu_string_leave_game)
+                continue;
+            m_map[m_total_count++] = i;
+        }
+        // Middle: live Difficulty (Left/Right) + manual Save Game
+        if (m_total_count < 16) m_map[m_total_count++] = k_virtual_diff;
+        if (m_total_count < 16) m_map[m_total_count++] = k_virtual_save;
+        // Bottom: Save and Quit / Leave Game always last where Quit belongs
+        for (long i = 0; i < m_native_count && m_total_count < 16; ++i) {
+            long name = NONE;
+            c_gui_tag_datasource::get_string_id_value(i, _start_menu_string_name, &name);
+            if (name == _start_menu_string_save_and_quit || name == _start_menu_string_leave_game)
+                m_map[m_total_count++] = i;
+        }
+    }
+
+    virtual long get_current_item_count_internal()
+    {
+        return m_total_count;
+    }
+
+    virtual bool get_string_id_value(long element, long column, long *value)
+    {
+        if (element < 0 || element >= m_total_count)
+            return false;
+        const long mapped = m_map[element];
+        if (mapped >= 0)
+            return c_gui_tag_datasource::get_string_id_value(mapped, column, value);
+
+        const long id = (mapped == k_virtual_diff) ? PORT_SAVED_GAMES_PAUSE_DIFF_ID : PORT_SAVED_GAMES_PAUSE_SAVE_ID;
+        const long desc = (mapped == k_virtual_diff) ? PORT_SAVED_GAMES_PAUSE_DIFF_DESC_ID : PORT_SAVED_GAMES_PAUSE_SAVE_DESC_ID;
+        if (column == _start_menu_string_name || column == _start_menu_string_display_name) {
+            *value = id;
+            return true;
+        }
+        if (column == 0x10012 && m_display_group != NONE) {
+            *value = m_display_group;
+            return true;
+        }
+        if (column == _start_menu_string_description) {
+            *value = desc;
+            return true;
+        }
+        return false;
+    }
+
+    virtual bool get_integer_value(long element, long column, long *value)
+    {
+        if (element < 0 || element >= m_total_count)
+            return false;
+        const long mapped = m_map[element];
+        if (mapped >= 0)
+            return c_gui_tag_datasource::get_integer_value(mapped, column, value);
+        return false;
+    }
+
+    virtual bool get_text_value(long element, long column, c_static_wchar_string<1024> *value)
+    {
+        if (element < 0 || element >= m_total_count)
+            return false;
+        const long mapped = m_map[element];
+        if (mapped >= 0)
+            return c_gui_tag_datasource::get_text_value(mapped, column, value);
+        return false;
+    }
+
+private:
+    long m_native_count;
+    long m_display_group;
+    long m_total_count;
+    long m_map[16];
+};
+
+static void start_menu_campaign_extend_slots(c_gui_list_widget *list, long needed_extra)
+{
+    const s_tag_block &slots = list->m_definition.list_items;
+    long base_count = slots.count;
+    if (base_count < 2 || list->m_definition.skin_index == NONE)
+        return;
+    long cur_count = list->get_item_count(true);
+    long target_count = (base_count + needed_extra > 6) ? 6 : (base_count + needed_extra);
+    const s_list_item_widget_block *rows = (const s_list_item_widget_block *)slots.address;
+    const s_gui_skin_definition *skin = (const s_gui_skin_definition *)tag_get('skn3', list->m_definition.skin_index);
+    while (cur_count < target_count) {
+        s_list_item_widget_block extra = rows[base_count - 1];
+        long step = (cur_count - base_count) + 1;
+        for (int i = 0; i < 2; ++i) {
+            short pitch = extra.core.bounds[i].top - rows[base_count - 2].core.bounds[i].top;
+            extra.core.bounds[i].top += (short)(pitch * step);
+            extra.core.bounds[i].bottom += (short)(pitch * step);
+        }
+        c_gui_list_item_widget *item = list->get_parent_screen()->create_list_item_widget(&extra);
+        if (!item) break;
+        gui_widget_append_child(list, item);
+        item->set_list_item_index(cur_count);
+        item->initialize(&extra);
+        item->create_and_add_children_from_skin_definition(
+            skin, item->m_definition.animation_definition_index, (short)item->get_core_definition()->font);
+        ++cur_count;
+    }
+}
+
+static void start_menu_campaign_set_item_label(c_gui_list_item_widget *item, const wchar_t *text)
+{
+    if (!item || !text) return;
+    for (c_gui_widget *c = item->get_children(); c; c = c->get_next()) {
+        if (c->get_type() == _gui_text_widget) {
+            static_cast<c_gui_text_widget *>(c)->set_text(text);
+            break;
+        }
+    }
+}
+
+static c_gui_list_item_widget *start_menu_campaign_find_item_by_choice(c_start_menu_game_campaign *screen, long target_choice)
+{
+    if (!screen) return 0;
+    c_gui_list_widget *list = screen->get_child_list_widget(_start_menu_string_start_menu_items);
+    if (!list) return 0;
+    c_gui_data *data = list->get_data();
+    if (!data) return 0;
+    for (c_gui_widget *c = list->get_children(); c; c = c->get_next()) {
+        if (c->get_type() == _gui_list_item_widget) {
+            c_gui_list_item_widget *item = static_cast<c_gui_list_item_widget *>(c);
+            long choice = -1;
+            if (data->get_string_id_value(item->get_element_handle(), _start_menu_string_name, &choice) &&
+                choice == target_choice)
+                return item;
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
+bool c_start_menu_game_campaign::get_string_by_string_id(long id, c_static_wchar_string<1024> *text)
+{
+    if (!text) return false;
+    if (id == PORT_SAVED_GAMES_PAUSE_DIFF_ID) {
+        char buf[64];
+        csnzprintf(buf, sizeof(buf), "DIFFICULTY:  < %s >", port_saved_games_difficulty_label(port_saved_games_get_live_difficulty()));
+        ascii_string_to_wchar_string(buf, text->m_string, 1024, 0);
+        return true;
+    }
+    if (id == PORT_SAVED_GAMES_PAUSE_DIFF_DESC_ID) {
+        ascii_string_to_wchar_string("Use Left / Right to change Campaign Difficulty live.", text->m_string, 1024, 0);
+        return true;
+    }
+    if (id == PORT_SAVED_GAMES_PAUSE_SAVE_ID) {
+        if (start_menu_campaign_saved_at_current_tick())
+            ascii_string_to_wchar_string("GAME SAVED", text->m_string, 1024, 0);
+        else if (g_pause_save_fail_until_ms != 0)
+            ascii_string_to_wchar_string("CAN'T SAVE NOW", text->m_string, 1024, 0);
+        else
+            ascii_string_to_wchar_string("SAVE GAME", text->m_string, 1024, 0);
+        return true;
+    }
+    if (id == PORT_SAVED_GAMES_PAUSE_SAVE_DESC_ID) {
+        if (g_pause_save_status[0])
+            ustrnzcpy(text->m_string, g_pause_save_status, 1024);
+        else
+            ascii_string_to_wchar_string("Create a protected manual save slot without quitting.", text->m_string, 1024, 0);
+        return true;
+    }
+    return c_start_menu_pane_screen_widget::get_string_by_string_id(id, text);
+}
+
+static bool start_menu_campaign_difficulty_row_focused(c_start_menu_game_campaign *screen, c_gui_list_item_widget **out_item)
+{
+    if (out_item) *out_item = 0;
+    if (!screen) return false;
+    c_gui_list_widget *list = screen->get_child_list_widget(_start_menu_string_start_menu_items);
+    c_gui_widget *focused = screen->get_focused_widget();
+    if (!list || !focused || focused->get_type() != _gui_list_item_widget || focused->get_parent() != list)
+        return false;
+    c_gui_list_item_widget *item = static_cast<c_gui_list_item_widget *>(focused);
+    c_gui_data *data = list->get_data();
+    long choice = -1;
+    if (!data || !data->get_string_id_value(item->get_element_handle(), _start_menu_string_name, &choice))
+        return false;
+    if (choice != PORT_SAVED_GAMES_PAUSE_DIFF_ID)
+        return false;
+    if (out_item) *out_item = item;
+    return true;
+}
+
+bool c_start_menu_game_campaign::controller_event_should_go_to_parent(const c_controller_input_message *message)
+{
+    if (message && (message->m_event_type == 2 || message->m_event_type == 4) &&
+        start_menu_campaign_difficulty_row_focused(this, 0))
+        return false;
+    return true;
+}
+
+bool c_start_menu_game_campaign::handle_controller_input_message(const c_controller_input_message *message)
+{
+    c_gui_list_item_widget *item = 0;
+    if (message && (message->m_event_type == 2 || message->m_event_type == 4) &&
+        start_menu_campaign_difficulty_row_focused(this, &item))
+    {
+        const long cur = port_saved_games_get_live_difficulty();
+        const long dir = (message->m_event_type == 4) ? 1 : -1;
+        const long next = (cur + dir + 4) % 4;
+        if (port_saved_games_set_live_difficulty(next)) {
+            ::user_interface_play_sound(_ui_sound_horizontal_navigation, m_core_definition.sound_override_index);
+            c_static_wchar_string<1024> label;
+            if (get_string_by_string_id(PORT_SAVED_GAMES_PAUSE_DIFF_ID, &label))
+                start_menu_campaign_set_item_label(item, label.m_string);
+            // Difficulty changed while paused: allow saving again with the new difficulty.
+            if (g_pause_saved_tick >= 0) {
+                g_pause_saved_tick = -1;
+                if (c_gui_list_item_widget *save_item = start_menu_campaign_find_item_by_choice(this, PORT_SAVED_GAMES_PAUSE_SAVE_ID))
+                    start_menu_campaign_set_item_label(save_item, L"SAVE GAME");
+            }
+        }
+        return true;
+    }
+    return c_start_menu_pane_screen_widget::handle_controller_input_message(message);
+}
+#endif
+
 void c_start_menu_game_campaign::initialize_datasource()
 {
     c_start_menu_pane_screen_widget::initialize_datasource();
@@ -217,6 +503,22 @@ void c_start_menu_game_campaign::initialize_datasource()
                         item->set_disabled_element(0x29c, STRING_ID(gui_dialog, in_game_change_network_privacy));
                     if (network_squad_session_get_session_class() != 2 || game_campaign_is_multiplayer())
                         item->set_disabled_element(0x29c, STRING_ID(gui_dialog, in_game_change_network_privacy));
+                    g_pause_save_status[0] = 0;
+                    g_pause_save_fail_until_ms = 0;
+                    if (allow_save_and_quit)
+                    {
+                        c_gui_list_widget *list = get_child_list_widget(_start_menu_string_start_menu_items);
+                        void *memory = user_interface_malloc_tracked(sizeof(c_pc_start_menu_campaign_data), 0, 0);
+                        if (list && memory)
+                        {
+                            c_gui_tag_datasource *orig = (c_gui_tag_datasource *)m_datasource[datasource_index];
+                            m_datasource[datasource_index] = new (memory) c_pc_start_menu_campaign_data(*orig);
+                            orig->dispose();
+                            orig->~c_gui_tag_datasource();
+                            user_interface_free(orig);
+                            start_menu_campaign_extend_slots(list, 2);
+                        }
+                    }
                 }
                 break;
             }
@@ -252,6 +554,17 @@ void c_start_menu_game_campaign::update(unsigned long current_milliseconds)
         if (in_game)
         {
             map_bitmap->set_map_image(_custom_map_image_type_normal, globals->options.map_id, true);
+        }
+    }
+    g_pause_last_update_ms = current_milliseconds;
+    if (g_pause_save_fail_until_ms != 0 && (long)(current_milliseconds - g_pause_save_fail_until_ms) >= 0)
+    {
+        g_pause_save_fail_until_ms = 0;
+        g_pause_save_status[0] = 0;
+        if (!start_menu_campaign_saved_at_current_tick())
+        {
+            if (c_gui_list_item_widget *save_item = start_menu_campaign_find_item_by_choice(this, PORT_SAVED_GAMES_PAUSE_SAVE_ID))
+                start_menu_campaign_set_item_label(save_item, L"SAVE GAME");
         }
     }
 }
@@ -462,6 +775,38 @@ bool c_start_menu_game_campaign::handle_list_item_chosen(const c_controller_inpu
                 close_start_menu();
                 handled = true;
                 break;
+#if !defined(_XBOX) || defined(__clang__)
+            case PORT_SAVED_GAMES_PAUSE_DIFF_ID:
+            {
+                // Browsed with Left / Right instead of clicking to cycle.
+                handled = true;
+                break;
+            }
+            case PORT_SAVED_GAMES_PAUSE_SAVE_ID:
+            {
+                if (start_menu_campaign_saved_at_current_tick()) {
+                    // Game is frozen while paused — already saved at this simulation tick.
+                    ::user_interface_play_sound(_ui_sound_error, m_core_definition.sound_override_index);
+                    handled = true;
+                    break;
+                }
+                const bool ok = port_saved_games_write_manual_in_game(g_pause_save_status, 160);
+                if (ok) {
+                    game_globals_storage *g = tls_game_globals();
+                    g_pause_saved_tick = (game_time_globals && game_time_globals->initialized) ? game_time_globals->time : 0;
+                    g_pause_saved_map_id = g ? g->options.map_id : 0;
+                    g_pause_save_fail_until_ms = 0;
+                    ::user_interface_play_sound(_ui_sound_party_up, m_core_definition.sound_override_index);
+                    start_menu_campaign_set_item_label(item, L"GAME SAVED");
+                } else {
+                    g_pause_save_fail_until_ms = (g_pause_last_update_ms ? g_pause_last_update_ms : 1u) + 2000u;
+                    ::user_interface_play_sound(_ui_sound_error, m_core_definition.sound_override_index);
+                    start_menu_campaign_set_item_label(item, L"CAN'T SAVE NOW");
+                }
+                handled = true;
+                break;
+            }
+#endif
             case _start_menu_string_lobby_privacy:
             {
                 void *memory = user_interface_malloc_tracked(sizeof(c_load_dialog_screen_message), 0, 0);
