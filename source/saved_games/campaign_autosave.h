@@ -36,6 +36,7 @@ extern "C"
 
     void game_state_set_checkpoint_autosave_armed(bool armed);
     void game_state_delete_campaign_session_autosave(const game_options *options);
+    bool game_state_write_live_snapshot_for_exit(void);
 
     bool user_interface_networking_has_matching_saved_game(e_controller_index fallback_controller);
     void user_interface_networking_delete_squad_saved_games(e_controller_index fallback_controller);
