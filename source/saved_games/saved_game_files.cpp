@@ -16,6 +16,7 @@
 #include "shell/shell.h"
 #include "game/game_variant.h"
 #include "game/game_globals_storage.h"
+#include "game/game_time_types.h"
 #include "saved_games/saved_game_item_metadata.h"
 #include "interface/gui_selected_item_metadata.h"
 #include "interface/game_tag_parser.h"
@@ -126,6 +127,7 @@
 #include "game/game_state_accessors.h"
 #include "interface/user_interface_session.h"
 #include "saved_games/campaign_autosave.h"
+#include "port_campaign_saves.h"
 
 struct s_file_reference;
 struct s_user_interface_shared_globals;
@@ -2206,6 +2208,7 @@ struct s_saved_game_async_autosave_state
 {
     long target_count;
     long valid_players;
+    unsigned int game_ticks;
     const void *buffer;
     c_synchronized_long in_flight;
     c_synchronized_long done;
@@ -2399,6 +2402,11 @@ static e_async_completion saved_game_files_commit_async_autosave_callback(s_asyn
             s_saved_game_async_autosave_target &target = g_saved_game_async_autosave_state.targets[index];
             target.succeeded = saved_game_files_write_atomic_target(&target, header, buffer);
         }
+#if !defined(_XBOX) || defined(__clang__)
+        port_saved_games_compress_and_store(
+            header, sizeof(game_state_header), buffer, 0x7e0000u,
+            PORT_SAVE_KIND_CHECKPOINT, 0, g_saved_game_async_autosave_state.game_ticks, 0, 0);
+#endif
     }
     __lwsync();
     _InterlockedExchange(&g_saved_game_async_autosave_state.done.value, 1);
@@ -2471,6 +2479,8 @@ extern "C" bool saved_game_files_start_async_autosave_commit(const void *hashed_
         return false;
     }
     g_saved_game_async_autosave_state.buffer = hashed_buffer;
+    g_saved_game_async_autosave_state.game_ticks =
+        (game_time_globals && game_time_globals->initialized) ? (unsigned int)game_time_globals->time : 0u;
     __lwsync();
     _InterlockedExchange(&g_saved_game_async_autosave_state.done.value, 0);
     __lwsync();
@@ -2649,6 +2659,57 @@ static bool saved_game_files_get_game_state_options_for_player_count(e_controlle
     return result;
 }
 
+extern "C" bool saved_game_files_read_native_slot_raw(
+    e_controller_index controller_index,
+    long player_count,
+    void *out_header,
+    long header_size,
+    void *out_state,
+    long state_size)
+{
+    const long max_coop_players = saved_game_files_get_max_coop_players();
+    if ((unsigned long)controller_index >= 4 || player_count < 1 || player_count > max_coop_players ||
+        !out_header || header_size < (long)sizeof(game_state_header) || !out_state || state_size < 0x7e0000)
+        return false;
+    if (!saved_game_files_controller_can_persist((long)controller_index))
+        return false;
+    c_content_catalogue *catalogue = (c_content_catalogue *)&content_catalogues().catalogues[controller_index];
+    long content_item = saved_game_files_get_personal_storage_content_item(controller_index, false);
+    if (content_item == -1 || !((s_content_item *)catalogue)->make_ready_for_access(content_item, true))
+        return false;
+    char container_root[256];
+    if (!content_catalogue_get_item_container_path(catalogue, content_item, container_root, sizeof(container_root), 1))
+        return false;
+    const char *header_name = 0;
+    const char *state_name = 0;
+    saved_game_files_get_slot_file_names(player_count, &header_name, &state_name, 0, 0, 0, 0);
+    char header_path[256], state_path[256];
+    if (!saved_game_files_build_xbox_path(container_root, header_name, header_path) ||
+        !saved_game_files_build_xbox_path(container_root, state_name, state_path))
+        return false;
+    s_file_reference hf, sf;
+    file_reference_create_from_path(&hf, header_path, false);
+    file_reference_create_from_path(&sf, state_path, false);
+    if (!file_exists(&hf) || !file_exists(&sf))
+        return false;
+    unsigned long err = 0;
+    bool ok = false;
+    if (file_open(&hf, 1, &err))
+    {
+        ok = file_read(&hf, sizeof(game_state_header), false, out_header);
+        file_close(&hf);
+    }
+    if (!ok)
+        return false;
+    ok = false;
+    if (file_open(&sf, 1, &err))
+    {
+        ok = file_read(&sf, 0x7e0000, false, out_state);
+        file_close(&sf);
+    }
+    return ok;
+}
+
 extern "C" bool saved_game_files_read_game_options_for_player_count(e_controller_index controller_index,
                                                                     long player_count, game_options *options)
 {
@@ -2656,6 +2717,17 @@ extern "C" bool saved_game_files_read_game_options_for_player_count(e_controller
     if (!options || player_count < 1 || player_count > max_coop_players)
         return false;
     game_state_header header;
+    char pending_id[PORT_CAMPAIGN_SAVE_ID_MAX];
+    if (port_campaign_saves_get_pending(pending_id, sizeof(pending_id)))
+    {
+        if (port_campaign_saves_read_header(pending_id, &header, sizeof(header)) >= sizeof(header) &&
+            header.game_options.game_mode == 1 && !header.game_options.game_playback &&
+            saved_game_files_count_game_options_players(&header.game_options) == player_count)
+        {
+            memcpy(options, &header.game_options, sizeof(*options));
+            return true;
+        }
+    }
     if (!saved_game_files_get_game_state_options_for_player_count(controller_index, player_count, &header,
                                                                   (long)sizeof(header)))
     {
@@ -2671,6 +2743,13 @@ extern "C" bool saved_game_files_read_game_options_for_player_count(e_controller
 
 bool saved_game_files_get_game_state_options(e_controller_index controller_index, void *buffer, long buffer_size)
 {
+    char pending_id[PORT_CAMPAIGN_SAVE_ID_MAX];
+    if (buffer && buffer_size >= (long)sizeof(game_state_header) &&
+        port_campaign_saves_get_pending(pending_id, sizeof(pending_id)))
+    {
+        if (port_campaign_saves_read_header(pending_id, buffer, (unsigned int)buffer_size) >= sizeof(game_state_header))
+            return true;
+    }
     long player_count = saved_game_files_get_active_player_count();
     if (player_count < 1)
         return false;
@@ -2684,6 +2763,15 @@ bool saved_game_files_get_saved_game_state_header(e_controller_index controller_
     if ((unsigned long)controller_index >= 4 || !header || header_size < 0x7e0000)
         return false;
     saved_game_files_wait_for_async_autosave((long)controller_index);
+#if !defined(_XBOX) || defined(__clang__)
+    char pending_id[PORT_CAMPAIGN_SAVE_ID_MAX];
+    if (port_campaign_saves_get_pending(pending_id, sizeof(pending_id))) {
+        bool ok = port_saved_games_read_and_inflate(pending_id, header, (unsigned int)header_size);
+        port_campaign_saves_clear_pending();
+        if (ok)
+            return true;
+    }
+#endif
     long player_count = saved_game_files_get_active_player_count();
     if (player_count < 1 || player_count > max_coop_players)
         return false;
@@ -2743,6 +2831,13 @@ void saved_game_files_write_saved_game_state(const game_state_header *header, lo
     for (long index = 0; index < target_count; ++index)
         local_targets[index].succeeded = saved_game_files_write_atomic_target(&local_targets[index], header, buffer);
     saved_game_files_finalize_autosave_targets(local_targets, target_count, valid_players);
+    {
+        const unsigned int ticks = (game_time_globals && game_time_globals->initialized)
+            ? (unsigned int)game_time_globals->time : 0u;
+        port_saved_games_compress_and_store(
+            header, sizeof(game_state_header), buffer, 0x7e0000u,
+            PORT_SAVE_KIND_LIVE_QUIT, 0, ticks, 0, 0);
+    }
 }
 extern "C" long saved_game_files_read(long catalogue_index, long content_item_index, void *buffer, unsigned long size,
                                       c_synchronized_long *completion, c_synchronized_long *done)

@@ -83,6 +83,9 @@
 #include "interface/gui_screens/dialog/gui_screen_dialog.h"
 #include "saved_games/saved_game_files.h"
 #include "saved_games/campaign_autosave.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_campaign_saves.h"
+#endif
 
 enum e_network_game_privacy;
 enum e_session_game_start_status;
@@ -288,6 +291,18 @@ e_controller_index user_interface_networking_get_saved_game_controller(void)
     long local_players = user_interface_squad_get_local_player_count();
     if (total_players >= 1 && total_players <= max_coop_players && local_players == total_players)
     {
+        if (port_campaign_saves_has_pending())
+        {
+            for (long player_index = 0; player_index < 16; player_index++)
+            {
+                if (user_interface_squad_is_player_valid(player_index))
+                {
+                    e_controller_index ctrl = user_interface_squad_get_controller_index(player_index);
+                    if (ctrl != k_no_controller)
+                        return ctrl;
+                }
+            }
+        }
         for (long player_index = 0; player_index < 16; player_index++)
         {
             if (user_interface_squad_is_player_valid(player_index))
@@ -962,8 +977,14 @@ extern "C" void user_interface_initialize_coop_game_settings(int unused_context,
     const long max_coop_players = saved_game_files_get_max_coop_players();
     long total_players = user_interface_squad_exists() ? user_interface_squad_get_player_count() : 1;
     long local_players = user_interface_squad_exists() ? user_interface_squad_get_local_player_count() : total_players;
+    if (!port_campaign_saves_has_pending() &&
+        total_players >= 1 && total_players <= max_coop_players && local_players == total_players)
+    {
+        if (port_saved_games_try_auto_select_party_save())
+            return;
+    }
     bool read_ok = total_players >= 1 && total_players <= max_coop_players && local_players == total_players &&
-                   saved_game_files_controller_can_persist(controller_index) &&
+                   (port_campaign_saves_has_pending() || saved_game_files_controller_can_persist(controller_index)) &&
                    saved_game_files_read_game_options_for_player_count((e_controller_index)controller_index,
                                                                        total_players, &options);
     if (read_ok && user_interface_squad_set_map(options.campaign_id, options.map_id) &&

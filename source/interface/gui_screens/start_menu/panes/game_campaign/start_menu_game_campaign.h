@@ -22,12 +22,11 @@ public:
     virtual bool handle_list_item_chosen(const c_controller_input_message *message, long list,
                                          c_gui_list_item_widget *item, c_gui_data *data); // slot 42
     virtual bool handle_dialog_result(const c_dialog_result_message *message); // slot 44
+    virtual bool get_string_by_string_id(long id, c_static_wchar_string<1024> *text);
+    virtual bool handle_controller_input_message(const c_controller_input_message *message);
 
 protected:
-    virtual bool controller_event_should_go_to_parent(const c_controller_input_message *message)
-    {
-        return true;
-    } // slot 50
+    virtual bool controller_event_should_go_to_parent(const c_controller_input_message *message); // slot 50
 };
 
 #endif

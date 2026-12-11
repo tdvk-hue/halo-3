@@ -52,6 +52,8 @@ public:
     virtual void initialize();
     virtual bool handle_list_item_chosen(const c_controller_input_message *message, long list,
                                          c_gui_list_item_widget *list_item_widget, c_gui_data *data);
+    virtual void initialize_datasource();
+    virtual bool get_string_by_string_id(long id, c_static_wchar_string<1024> *text);
     long m_player_count;
     s_gui_screen_pregame_lobby_campaign_players m_players;
     e_controller_index m_saved_game_controller;
