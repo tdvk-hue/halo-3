@@ -833,14 +833,19 @@ void hs_runtime_update(void)
         object_lists_dispose_empty_lists();
 #if !defined(_XBOX) || defined(__clang__)
         // Optional one-shot HaloScript trigger from <data>/run_script_once.txt ("<map_id> <script_name>").
-        // Checked once per map session (at tick >= 5), emptied immediately before execution.
+        // Checked once per map session (at tick >= 5), emptied immediately before execution. A map session starts
+        // when the game time restarts (a new map, a restart, a loaded save); the first campaign map of the process
+        // counts too, whether it was reached through the main menu or booted directly (HALO3_PROBE_MAP).
         {
-            static long s_last_checked_time = -1;
-            const bool new_session = (s_last_checked_time < 0) || (time < s_last_checked_time);
-            if (new_session && time >= 5 && global_scenario_index != -1 &&
+            static long s_last_time = -1;
+            static bool s_checked = false;
+            if (time < s_last_time)
+                s_checked = false;
+            s_last_time = time;
+            if (!s_checked && time >= 5 && global_scenario_index != -1 &&
                 tls_game_globals()->options.game_mode == 1)
             {
-                s_last_checked_time = time;
+                s_checked = true;
                 char line[128];
                 unsigned int size = 0;
                 if (port_storage_data_read("run_script_once.txt", line, sizeof(line) - 1, &size) == 0 && size > 0)
@@ -879,10 +884,6 @@ void hs_runtime_update(void)
                         }
                     }
                 }
-            }
-            else if (time > s_last_checked_time)
-            {
-                s_last_checked_time = time;
             }
         }
 #endif
