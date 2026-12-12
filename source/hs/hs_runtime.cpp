@@ -41,8 +41,6 @@ extern "C"
 #include "ai/command_script_data.h"
 #include "cache/restricted_memory.h"
 #include <string.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <ppcintrinsics.h>
 #include "ai/command_script_types.h"
 #include "cache/restricted_memory_registration.h"
@@ -797,7 +795,10 @@ static __forceinline void hs_runtime_update_setup_script_context(long thread_ind
         }
     }
 }
-extern "C" int port_storage_data_file(const char *name, char host_path[1024]);
+// Host storage (port/sdk/kernel/storage.h): both are PORT_MS_ABI, the calling convention of this file. Host functions
+// without it (port_storage_data_file, libc's fopen) take their arguments in other registers and must not be called here.
+extern "C" unsigned int port_storage_data_read(const char *name, void *buffer, unsigned int capacity, unsigned int *size);
+extern "C" unsigned int port_storage_data_write(const char *name, const void *data, unsigned int size);
 void hs_runtime_update(void)
 {
     if (g_hs_runtime_globals->initialized)
@@ -832,7 +833,7 @@ void hs_runtime_update(void)
         object_lists_dispose_empty_lists();
 #if !defined(_XBOX) || defined(__clang__)
         // Optional one-shot HaloScript trigger from <data>/run_script_once.txt ("<map_id> <script_name>").
-        // Checked once per map session (at tick >= 5), deleted immediately before execution.
+        // Checked once per map session (at tick >= 5), emptied immediately before execution.
         {
             static long s_last_checked_time = -1;
             const bool new_session = (s_last_checked_time < 0) || (time < s_last_checked_time);
@@ -840,50 +841,41 @@ void hs_runtime_update(void)
                 tls_game_globals()->options.game_mode == 1)
             {
                 s_last_checked_time = time;
-                char trigger_path[1024];
-                if (port_storage_data_file("run_script_once.txt", trigger_path))
+                char line[128];
+                unsigned int size = 0;
+                if (port_storage_data_read("run_script_once.txt", line, sizeof(line) - 1, &size) == 0 && size > 0)
                 {
-                    FILE *fp = fopen(trigger_path, "r");
-                    if (fp)
+                    line[size < sizeof(line) - 1 ? size : sizeof(line) - 1] = 0;
+                    long want_map = 0;
+                    char *sp = line;
+                    while (*sp >= '0' && *sp <= '9')
+                        want_map = want_map * 10 + (*sp++ - '0');
+                    while (*sp == ' ' || *sp == '\t')
+                        ++sp;
+                    char *end = sp;
+                    while (*end && *end != '\r' && *end != '\n' && *end != ' ' && *end != '\t')
+                        ++end;
+                    *end = 0;
+                    if (want_map != 0 && (long)tls_game_globals()->options.map_id == want_map && sp[0] != 0)
                     {
-                        char line[128];
-                        line[0] = 0;
-                        if (fgets(line, sizeof(line), fp))
+                        port_storage_data_write("run_script_once.txt", "", 0); // used up: an empty file asks for nothing
+                        scenario *sc = global_scenario_get();
+                        if (sc && sc->scripts.address && sc->scripts.count > 0)
                         {
-                            fclose(fp);
-                            char *sp = strchr(line, ' ');
-                            if (sp)
+                            s_hs_script_definition *scripts = (s_hs_script_definition *)sc->scripts.address;
+                            for (long si = 0; si < sc->scripts.count; ++si)
                             {
-                                *sp++ = 0;
-                                long want_map = strtol(line, 0, 10);
-                                char *nl = sp;
-                                while (*nl && *nl != '\r' && *nl != '\n' && *nl != ' ' && *nl != '\t')
-                                    ++nl;
-                                *nl = 0;
-                                if ((long)tls_game_globals()->options.map_id == want_map && sp[0] != 0)
+                                const char *have = scripts[si].name, *want = sp;
+                                unsigned n = 0;
+                                while (n < sizeof(scripts[si].name) && have[n] != 0 && have[n] == want[n])
+                                    ++n;
+                                const bool same = want[n] == 0 && (n == sizeof(scripts[si].name) || have[n] == 0);
+                                if (same && scripts[si].root_expression != -1)
                                 {
-                                    remove(trigger_path);
-                                    scenario *sc = global_scenario_get();
-                                    if (sc && sc->scripts.address && sc->scripts.count > 0)
-                                    {
-                                        s_hs_script_definition *scripts =
-                                            (s_hs_script_definition *)sc->scripts.address;
-                                        for (long si = 0; si < sc->scripts.count; ++si)
-                                        {
-                                            if (strcmp(scripts[si].name, sp) == 0 &&
-                                                scripts[si].root_expression != -1)
-                                            {
-                                                hs_runtime_evaluate(scripts[si].root_expression, false, false);
-                                                break;
-                                            }
-                                        }
-                                    }
+                                    hs_runtime_evaluate(scripts[si].root_expression, false, false);
+                                    break;
                                 }
                             }
-                        }
-                        else
-                        {
-                            fclose(fp);
                         }
                     }
                 }
