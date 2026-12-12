@@ -553,9 +553,18 @@ static void open_rumble(unsigned long user, int is_retry)
     const unsigned bits = 8 * sizeof(unsigned long);
     if (ioctl(fd, EVIOCGBIT(EV_FF, sizeof(features)), features) < 0
         || ((features[FF_RUMBLE / bits] >> (FF_RUMBLE % bits)) & 1) == 0) {
-        g_pads[user].ff_open_retries = 0;
-        report_rumble(user, ": no rumble (no FF_RUMBLE on ", path, ")");
         close(fd);
+        // A pad that has only just connected can show up before its driver has registered force feedback
+        // (Bluetooth pads finish their setup a moment after the device node appears): look again later.
+        if (!is_retry)
+            g_pads[user].ff_open_retries = PORT_FF_OPEN_RETRY_MAX;
+        else if (g_pads[user].ff_open_retries > 0)
+            g_pads[user].ff_open_retries--;
+        if (g_pads[user].ff_open_retries > 0) {
+            g_pads[user].ff_next_open = now_ms() + PORT_FF_OPEN_RETRY_MS;
+            return;
+        }
+        report_rumble(user, ": no rumble (no FF_RUMBLE on ", path, ")");
         return;
     }
     g_pads[user].ff_open_retries = 0;
@@ -646,6 +655,11 @@ static int update_pad(unsigned long user)
         g_pads_initialized = 1;
     }
     if (g_pads[user].fd < 0) {
+        // A pad that connects while the game runs goes to the lowest free slot: every slot probes on its own
+        // timer, so without this the second pad could land on slot 2 or 3 and leave player 2 without one.
+        for (unsigned long lower = 0; lower < user; lower++)
+            if (g_pads[lower].fd < 0)
+                return 0;
         if (now_ms() < g_pads[user].next_probe)
             return 0;
         int chosen_fd = -1, chosen_js = -1, chosen_rank = 0;
