@@ -809,7 +809,7 @@ void s_cache_file_tag_resource_slots::try_and_load(int slot_index)
                 break;
             }
         }
-        if (all_empty)
+        if (all_empty && loader != NULL)
         {
             void *resource = loader->allocate(token);
             if (resource != NULL)
@@ -2537,7 +2537,7 @@ extern "C" void cache_file_tag_resource_requests_try_and_load(s_cache_file_tag_r
                 break;
             }
         }
-        if (all_empty)
+        if (all_empty && slots->loader != NULL)
         {
             void *resource = slots->loader->allocate_lruv(token);
             if (resource != NULL)
