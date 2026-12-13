@@ -4,6 +4,7 @@
 // exit().
 #include "../input/port_input.h"
 #include "port_config.h"
+#include "port_control.h"
 #include "port_runtime.h"
 
 #include <stdlib.h>
@@ -29,6 +30,7 @@ void PORT_MS_ABI port_write_error(const char *text)
 // Every way out of the process but a return from main: no controller is left vibrating.
 void PORT_MS_ABI port_exit(int code)
 {
+    port_control_shutdown();
     port_input_hardware_shutdown();
     _exit(code);
 }
@@ -55,8 +57,11 @@ __attribute__((constructor(101))) static void port_early_initialize(void)
 int __wrap_main(int argc, char **argv, char **envp)
 {
     (void)argc; (void)argv; (void)envp;
+    port_control_log_build();
+    port_control_init();
     port_write_error("port: entering main()\n");
     const int code = __real_main();
+    port_control_shutdown();
     port_exit_flush();
     port_input_hardware_shutdown();
     exit(code);

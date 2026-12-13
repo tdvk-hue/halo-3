@@ -27,6 +27,7 @@
 #endif
 #include "../kernel/storage.h"
 #include "../input/port_input.h"
+#include "../runtime/port_control.h"
 extern "C" {
 #include "../kernel/storage_host.h"
 }
@@ -13296,13 +13297,19 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
     } else {
         display = 0;
     }
-#ifdef HALO3_TEST_IPC
+    const uint32_t ctrl_w = display ? scanout_desc.width : g_back_buffer_width * g_res_scale;
+    const uint32_t ctrl_h = display ? scanout_desc.height : g_back_buffer_height * g_res_scale;
+    port_control_poll_present(g_presented, ctrl_w, ctrl_h);
+    char ctrl_frame_path[384];
+    const bool ctrl_requested = display != 0 && port_control_frame_pending(ctrl_frame_path, sizeof(ctrl_frame_path)) != 0;
+    bool ctrl_wrote = false;
     const bool dump = g_dump_directory != 0 && g_presented % g_dump_every == 0;
+#ifdef HALO3_TEST_IPC
     const bool requested = h3_ipc_capture_pending();
-    const bool capture = display && (dump || requested);
+    const bool capture = display && (dump || requested || ctrl_requested);
     const void *captured_pixels = nullptr;
 #else
-    const bool capture = g_dump_directory != 0 && display != 0 && g_presented % g_dump_every == 0;
+    const bool capture = display != 0 && (dump || ctrl_requested);
 #endif
     if (capture)
         gpu_cmd_readback(g_gpu, display);
@@ -13384,11 +13391,20 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
                 g_last_height = info.height;
 #ifdef HALO3_TEST_IPC
                 captured_pixels = g_last_frame;
+#endif
                 if (dump)
                     dump_frame(g_last_frame, info.width, info.height);
-#else
-                dump_frame(g_last_frame, info.width, info.height);
-#endif
+                if (ctrl_requested) {
+                    char tmp_path[400];
+                    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", ctrl_frame_path);
+                    bool wrote = gpu_write_ppm(tmp_path, g_last_frame, info.width, info.height, info.width * 4u,
+                                               k_gpu_format_b8g8r8a8_unorm) != 0;
+                    if (wrote && rename(tmp_path, ctrl_frame_path) != 0) {
+                        remove(tmp_path);
+                        wrote = false;
+                    }
+                    ctrl_wrote = wrote;
+                }
             }
         }
     }
@@ -13396,6 +13412,8 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
     if (requested)
         h3_ipc_capture_complete(captured_pixels, g_last_width, g_last_height, g_presented + 1);
 #endif
+    if (ctrl_requested)
+        port_control_frame_complete(ctrl_wrote ? 1 : 0, g_last_width, g_last_height, g_presented + 1);
     if (g_resolve_dump_count != 0)
         write_resolve_dumps(g_presented);
     g_resolve_dump_index = 0;

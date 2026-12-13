@@ -85,6 +85,8 @@ long g_loaded_language_index = -1;
 extern "C" char *getenv(const char *name); // tmp/probe: the host C library's
 extern "C" long atol(const char *text);
 extern "C" int port_coop_4p_enabled(void); // tmp/coop_4p: port/sdk/xam/xam.c (HALO3_COOP_4P)
+extern "C" void port_control_log_map_start(int map_id, const char *scenario_path, int game_mode,
+                                           int local_players, int insertion_point, int difficulty);
 
 // Slot 3 of the map memory callbacks has nothing to initialize.
 void map_memory_initialize_empty(e_map_memory_configuration) {}
@@ -786,6 +788,16 @@ bool main_game_start(const game_options *options)
     }
     if (success)
     {
+        int local_players = 0;
+        for (int pi = 0; pi < 16; ++pi)
+        {
+            if (options->players[pi].valid && !options->players[pi].left_game &&
+                options->players[pi].user_index >= 0 && options->players[pi].user_index < 4)
+                local_players++;
+        }
+        port_control_log_map_start((int)options->map_id, options->scenario_path, (int)options->game_mode,
+                                   local_players, (int)options->campaign_insertion_point,
+                                   (int)options->campaign_difficulty);
         if (tls_game_globals()->options.game_mode != 3)
         {
             c_datamine event(0, "game start", 1, "main");

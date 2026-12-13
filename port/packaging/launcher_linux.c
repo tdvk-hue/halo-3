@@ -4301,6 +4301,8 @@ static int launch_game(void) {
     // An immediate game failure may reopen the same window as an error card.
     g_ui.prewarming = g_ui.busy = g_ui.done_flag = g_ui.launch_after_ui = 0;
     unsetenv("HALO3_PREWARM_ONLY");
+    if (g_cfg.local_version[0])
+        setenv("HALO3_BUILD_VERSION", g_cfg.local_version, 1);
 
     // If invoked from a terminal or headless mode, exec directly so stdout/stderr stream live.
     if (g_cfg.headless || isatty(STDOUT_FILENO) || isatty(STDERR_FILENO)) {

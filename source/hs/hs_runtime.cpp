@@ -799,6 +799,8 @@ static __forceinline void hs_runtime_update_setup_script_context(long thread_ind
 // without it (port_storage_data_file, libc's fopen) take their arguments in other registers and must not be called here.
 extern "C" unsigned int port_storage_data_read(const char *name, void *buffer, unsigned int capacity, unsigned int *size);
 extern "C" unsigned int port_storage_data_write(const char *name, const void *data, unsigned int size);
+extern "C" int port_control_take_hs(char *out_script, unsigned int out_cap);
+extern "C" void port_control_complete_hs(int ok, const char *detail);
 void hs_runtime_update(void)
 {
     if (g_hs_runtime_globals->initialized)
@@ -883,6 +885,41 @@ void hs_runtime_update(void)
                             }
                         }
                     }
+                }
+            }
+        }
+        // Live control-channel HaloScript trigger (`hs <script_name>` over HALO3_CONTROL socket).
+        {
+            char ctrl_script[64];
+            if (port_control_take_hs(ctrl_script, sizeof(ctrl_script)) != 0)
+            {
+                if (global_scenario_index == -1)
+                {
+                    port_control_complete_hs(0, "no scenario loaded");
+                }
+                else
+                {
+                    scenario *sc = global_scenario_get();
+                    bool ran = false;
+                    if (sc && sc->scripts.address && sc->scripts.count > 0)
+                    {
+                        s_hs_script_definition *scripts = (s_hs_script_definition *)sc->scripts.address;
+                        for (long si = 0; si < sc->scripts.count; ++si)
+                        {
+                            const char *have = scripts[si].name, *want = ctrl_script;
+                            unsigned n = 0;
+                            while (n < sizeof(scripts[si].name) && have[n] != 0 && have[n] == want[n])
+                                ++n;
+                            const bool same = want[n] == 0 && (n == sizeof(scripts[si].name) || have[n] == 0);
+                            if (same && scripts[si].root_expression != -1)
+                            {
+                                hs_runtime_evaluate(scripts[si].root_expression, false, false);
+                                ran = true;
+                                break;
+                            }
+                        }
+                    }
+                    port_control_complete_hs(ran ? 1 : 0, ran ? "executed" : "script not found");
                 }
             }
         }

@@ -85,6 +85,13 @@ bool player_look_get_user_vehicle_pitch_range(long user_index, long *vehicle_ind
 // Diagnostics: HALO3_INTERPOLATION_TRACE=1 logs every interpolated frame (port_write_error, stderr).
 extern "C" char *getenv(const char *name);
 extern "C" void port_write_error(const char *text);
+extern "C" unsigned int port_vk_frame_count(void);
+extern "C" void port_control_update_frame(int tick, int paused, int in_cutscene,
+                                          int cutscene_scene, int cutscene_shot);
+extern "C" void port_control_log_cutscene_start(int scene, int shot, int tick, unsigned int frame_num);
+extern "C" void port_control_log_cutscene_end(int scene, unsigned int frames, unsigned int blended,
+                                              unsigned int cut_snaps, unsigned int unblended,
+                                              unsigned int duration_ms);
 // tu/blamlibxbox/model_skinning.cpp: evaluates deferred render_only (model->node_mask), facial, and eye-tracking bones
 // into object->node_matrices and sets object->flags bit 14.
 extern "C" const real_matrix4x3 *render_model_get_animated_node_matrices(
@@ -1748,6 +1755,15 @@ void render_interpolation_apply()
         if (QueryPerformanceFrequency(reinterpret_cast<_LARGE_INTEGER *>(&freq)) && freq > 0)
             globals->qpc_freq = freq;
     }
+    const bool cin_now = (cinematic_globals != 0 && cinematic_globals->in_progress) ||
+                         (cinematic_new_globals != 0 && cinematic_new_globals->current_scene != -1);
+    const int cin_scene = (cin_now && cinematic_new_globals != 0) ? (int)cinematic_new_globals->current_scene : -1;
+    const int cin_shot = (cin_now && cinematic_new_globals != 0) ? (int)cinematic_new_globals->current_shot : -1;
+    const unsigned long early_flags = g_main_render_timing_data != 0 ? (unsigned long)g_main_render_timing_data->count : 0;
+    const bool early_paused = (early_flags & ((1u << 1) | (1u << 2) | (1u << 3) | (1u << 5))) != 0;
+    const int early_tick = (game_time_globals != 0 && game_time_globals->initialized) ? (int)game_time_globals->time : 0;
+    port_control_update_frame(early_tick, early_paused ? 1 : 0, cin_now ? 1 : 0, cin_scene, cin_shot);
+
     // off (HALO3_FPS=30, HALO3_INTERPOLATE=0): the frame is drawn as published; the trace still records it
     const bool enabled = port_d3d_frame_interpolation() != 0;
     if (!enabled && !globals->trace)
@@ -1834,6 +1850,37 @@ void render_interpolation_apply()
         counts.chud = blend_chud(previous, t);
         estimate_first_person_cameras();
         offset_camera_relative_chud(time);
+    }
+    {
+        static bool s_in_cutscene = false;
+        static int s_cut_scene = -1;
+        static unsigned int s_cut_frames = 0;
+        static unsigned int s_cut_blended = 0;
+        static unsigned int s_cut_snaps = 0;
+        static unsigned int s_cut_unblended = 0;
+        static long long s_cut_start_qpc = 0;
+        if (cin_now && !s_in_cutscene) {
+            s_in_cutscene = true;
+            s_cut_scene = cin_scene;
+            s_cut_frames = s_cut_blended = s_cut_snaps = s_cut_unblended = 0;
+            s_cut_start_qpc = qpc_now;
+            port_control_log_cutscene_start(cin_scene, cin_shot, (int)time, port_vk_frame_count());
+        } else if (!cin_now && s_in_cutscene) {
+            unsigned int dur_ms = 0;
+            if (globals->qpc_freq > 0 && qpc_now > s_cut_start_qpc)
+                dur_ms = (unsigned int)(((double)(qpc_now - s_cut_start_qpc) * 1000.0) / (double)globals->qpc_freq);
+            port_control_log_cutscene_end(s_cut_scene, s_cut_frames, s_cut_blended, s_cut_snaps, s_cut_unblended, dur_ms);
+            s_in_cutscene = false;
+        }
+        if (s_in_cutscene) {
+            s_cut_frames++;
+            if (cinematic_cut)
+                s_cut_snaps++;
+            else if (t < 1.0f)
+                s_cut_blended++;
+            else
+                s_cut_unblended++;
+        }
     }
     if (globals->trace) {
         // wall ms, game time, leftover, blend factor, user 0's camera as drawn and as published, objects blended (of
