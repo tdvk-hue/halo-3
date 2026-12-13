@@ -1,5 +1,7 @@
 // port/sdk/runtime (Linux host): hardware gamepads through the kernel joystick API (/dev/input/js0..3, linux/joystick.h),
 // read without blocking on each poll. A device that is missing or unplugged is looked for again every two seconds.
+// Which pad a slot opens is decided for all slots together (port/sdk/input/pad_seats.h), so pads that connect or
+// come back while the game runs keep a stable player order.
 // Interface: port/sdk/input/port_input.h.
 //
 // Axes and buttons are mapped by the input codes the driver reports for each joystick index (JSIOCGAXMAP,
@@ -19,6 +21,7 @@
 // killing rumble; steady rumble restarts every 2 s for Bluetooth controllers whose HID duration expires around 2.5 s.
 // The kernel stops and erases a file's effects when it is closed, so the motors stop when the process ends however it
 // ends; port_input_hardware_shutdown stops them first on an orderly exit.
+#include "../input/pad_seats.h"
 #include "../input/port_input.h"
 #include "../input/rumble_filter.h"
 #include "port_runtime.h"
@@ -36,6 +39,7 @@
 
 #define PORT_JS_BUTTON_MAX 128
 #define PORT_JS_SCAN_MAX 32
+#define PORT_PAD_ID_MAX 64
 
 // What a joystick axis feeds.
 enum {
@@ -58,6 +62,7 @@ static struct {
     int fd;               // -1: not open
     int js_index;         // /dev/input/js<js_index>; -1: not open
     int rank;             // 2: hardware pad, 1: virtual Steam Input pad
+    char id[PORT_PAD_ID_MAX]; // the hardware pad this slot holds or last held (kept when it closes); "": none
     long long next_probe; // monotonic ms
     unsigned short buttons;
     short axes[k_axis_role_count];
@@ -224,6 +229,28 @@ static int text_starts_with(const char *s, const char *prefix)
         if (*s != *prefix)
             return 0;
     return 1;
+}
+
+// What tells one pad from another across a reconnect: the device's unique id (a Bluetooth pad's address), else the
+// port it is plugged in. Empty when the driver gives neither. Never logged.
+static void read_pad_identity(int js_index, char *out, unsigned cap)
+{
+    static const char *const leaves[2] = { "/device/uniq", "/device/phys" };
+    out[0] = 0;
+    for (unsigned i = 0; i < 2 && out[0] == 0; i++) {
+        char path[96];
+        format_js_path(path, sizeof(path), "/sys/class/input/js", js_index, leaves[i]);
+        const int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        ssize_t got = read(fd, out, cap - 1);
+        close(fd);
+        if (got < 0)
+            got = 0;
+        while (got > 0 && (out[got - 1] == '\n' || out[got - 1] == '\r' || out[got - 1] == ' '))
+            got--;
+        out[got] = 0;
+    }
 }
 
 // Classifies an open /dev/input/js<js_index>:
@@ -603,7 +630,7 @@ static void close_pad(unsigned long user)
     g_pads[user].js_index = -1;
     g_pads[user].rank = 0;
     reset_state(user);
-    g_pads[user].next_probe = now_ms() + 2000;
+    g_pads[user].next_probe = now_ms() + (g_pads[user].id[0] != 0 ? 1000 : 2000);
 }
 
 static int js_already_open(int js_index)
@@ -633,6 +660,73 @@ static int any_hardware_pad_open(void)
     return 0;
 }
 
+// Looks at the joysticks no slot has open and opens the one that belongs on this slot (pad_seats.h), if any. A slot
+// on a virtual pad drops it once a hardware pad is about. Returns 1 if the slot opened a pad.
+static int probe_pad(unsigned long user)
+{
+    struct {
+        int fd, js;
+        char id[PORT_PAD_ID_MAX];
+    } found[PORT_JS_SCAN_MAX];
+    port_pad_candidate candidates[PORT_JS_SCAN_MAX];
+    unsigned count = 0;
+    int hardware_about = any_hardware_pad_open();
+    for (int js = 0; js < PORT_JS_SCAN_MAX; js++) {
+        if (js_already_open(js))
+            continue;
+        char path[32];
+        format_js_path(path, sizeof(path), "/dev/input/js", js, "");
+        const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        const int rank = classify_gamepad(fd, js);
+        if (rank <= 0) {
+            close(fd);
+            continue;
+        }
+        found[count].fd = fd;
+        found[count].js = js;
+        found[count].id[0] = 0;
+        if (rank >= PORT_PAD_RANK_HARDWARE) {
+            read_pad_identity(js, found[count].id, sizeof(found[count].id));
+            hardware_about = 1;
+        }
+        candidates[count].rank = rank;
+        candidates[count].id = found[count].id;
+        count++;
+    }
+    port_pad_seat seats[PORT_INPUT_USER_COUNT];
+    for (unsigned long i = 0; i < PORT_INPUT_USER_COUNT; i++) {
+        seats[i].open = g_pads[i].fd >= 0;
+        seats[i].rank = g_pads[i].rank;
+        seats[i].id = g_pads[i].id;
+    }
+    const int choice = port_pad_seat_choose(seats, PORT_INPUT_USER_COUNT, (unsigned)user, candidates, count);
+    for (unsigned i = 0; i < count; i++)
+        if ((int)i != choice)
+            close(found[i].fd);
+    if (g_pads[user].fd >= 0 && hardware_about)
+        close_pad(user); // a virtual pad, and the hardware pad it duplicates is here
+    g_pads[user].next_probe = now_ms() + (g_pads[user].id[0] != 0 ? 1000 : 2000);
+    if (choice < 0)
+        return 0;
+    g_pads[user].fd = found[choice].fd;
+    g_pads[user].js_index = found[choice].js;
+    g_pads[user].rank = candidates[choice].rank;
+    if (candidates[choice].rank >= PORT_PAD_RANK_HARDWARE) {
+        __builtin_memcpy(g_pads[user].id, found[choice].id, sizeof(g_pads[user].id));
+        if (found[choice].id[0] != 0) {
+            for (unsigned long other = 0; other < PORT_INPUT_USER_COUNT; other++)
+                if (other != user && g_pads[other].fd < 0 && port_pad_id_equal(g_pads[other].id, found[choice].id))
+                    g_pads[other].id[0] = 0;
+        }
+    }
+    reset_state(user);
+    build_maps(user);
+    open_rumble(user, 0);
+    return 1;
+}
+
 // Drains pending events. Returns 0 if the device is gone.
 static int update_pad(unsigned long user)
 {
@@ -643,6 +737,8 @@ static int update_pad(unsigned long user)
             g_pads[i].fd = -1;
             g_pads[i].js_index = -1;
             g_pads[i].rank = 0;
+            g_pads[i].id[0] = 0;
+            g_pads[i].next_probe = 0;
             g_pads[i].ff_open_retries = 0;
             g_pads[i].ff_next_open = 0;
             pthread_mutex_init(&g_rumble[i].io_mutex, 0);
@@ -654,56 +750,12 @@ static int update_pad(unsigned long user)
         }
         g_pads_initialized = 1;
     }
-    if (g_pads[user].fd < 0) {
-        // A pad that connects while the game runs goes to the lowest free slot: every slot probes on its own
-        // timer, so without this the second pad could land on slot 2 or 3 and leave player 2 without one.
-        for (unsigned long lower = 0; lower < user; lower++)
-            if (g_pads[lower].fd < 0)
-                return 0;
-        if (now_ms() < g_pads[user].next_probe)
+    if ((g_pads[user].fd < 0 || g_pads[user].rank < PORT_PAD_RANK_HARDWARE) && now_ms() >= g_pads[user].next_probe) {
+        // An empty slot looks for its pad; a slot on a virtual pad looks for a hardware pad to give way to.
+        if (!probe_pad(user) && g_pads[user].fd < 0)
             return 0;
-        int chosen_fd = -1, chosen_js = -1, chosen_rank = 0;
-        int fallback_fd = -1, fallback_js = -1;
-        for (int js = 0; js < PORT_JS_SCAN_MAX; js++) {
-            if (js_already_open(js))
-                continue;
-            char path[32];
-            format_js_path(path, sizeof(path), "/dev/input/js", js, "");
-            const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-            if (fd < 0)
-                continue;
-            const int rank = classify_gamepad(fd, js);
-            if (rank >= 2) {
-                chosen_fd = fd;
-                chosen_js = js;
-                chosen_rank = rank;
-                break;
-            }
-            if (rank == 1 && fallback_fd < 0) {
-                fallback_fd = fd;
-                fallback_js = js;
-            } else {
-                close(fd);
-            }
-        }
-        if (chosen_fd < 0 && fallback_fd >= 0 && !any_hardware_pad_open()) {
-            chosen_fd = fallback_fd;
-            chosen_js = fallback_js;
-            chosen_rank = 1;
-            fallback_fd = -1;
-        }
-        if (fallback_fd >= 0)
-            close(fallback_fd);
-        if (chosen_fd < 0) {
-            g_pads[user].next_probe = now_ms() + 2000;
-            return 0;
-        }
-        g_pads[user].fd = chosen_fd;
-        g_pads[user].js_index = chosen_js;
-        g_pads[user].rank = chosen_rank;
-        reset_state(user);
-        build_maps(user);
-        open_rumble(user, 0);
+    } else if (g_pads[user].fd < 0) {
+        return 0;
     } else if (g_pads[user].ff_open_retries > 0 && now_ms() >= g_pads[user].ff_next_open) {
         open_rumble(user, 1);
     }
