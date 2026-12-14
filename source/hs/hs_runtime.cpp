@@ -897,6 +897,49 @@ void hs_runtime_update(void)
                 {
                     port_control_complete_hs(0, "no scenario loaded");
                 }
+                else if (ctrl_script[0] == '0' && (ctrl_script[1] == 'x' || ctrl_script[1] == 'X') && ctrl_script[2] != 0)
+                {
+                    unsigned int raw_expr = 0;
+                    bool valid_hex = true;
+                    unsigned digits = 0;
+                    for (const char *hp = ctrl_script + 2; *hp != 0; ++hp)
+                    {
+                        unsigned int d = 0;
+                        if (*hp >= '0' && *hp <= '9')
+                            d = (unsigned int)(*hp - '0');
+                        else if (*hp >= 'a' && *hp <= 'f')
+                            d = (unsigned int)(*hp - 'a' + 10);
+                        else if (*hp >= 'A' && *hp <= 'F')
+                            d = (unsigned int)(*hp - 'A' + 10);
+                        else
+                        {
+                            valid_hex = false;
+                            break;
+                        }
+                        if (++digits > 8)
+                        {
+                            valid_hex = false;
+                            break;
+                        }
+                        raw_expr = (raw_expr << 4) | d;
+                    }
+                    bool ran = false;
+                    if (valid_hex && g_hs_syntax_data && g_hs_syntax_data->data)
+                    {
+                        long abs_idx = (long)(raw_expr & 0xffffU);
+                        unsigned short ident = (unsigned short)((raw_expr >> 16) & 0xffffU);
+                        if (ident != 0 && abs_idx >= 0 && abs_idx < g_hs_syntax_data->maximum_count)
+                        {
+                            hs_syntax_node *node = &((hs_syntax_node *)g_hs_syntax_data->data)[abs_idx];
+                            if (node->identifier == ident)
+                            {
+                                hs_runtime_evaluate((long)(int)raw_expr, false, false);
+                                ran = true;
+                            }
+                        }
+                    }
+                    port_control_complete_hs(ran ? 1 : 0, ran ? "evaluated expression" : "invalid expression handle");
+                }
                 else
                 {
                     scenario *sc = global_scenario_get();
