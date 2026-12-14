@@ -379,19 +379,21 @@ extern "C" bool game_state_write_manual_snapshot_to_library(wchar_t *status_out,
         return false;
     }
     if (!game || game->options.game_mode != 1 || game->lost || game->game_finished ||
-        main_globals.revert_map || main_globals.reset_map ||
-        (tls_cinematic_globals() != 0 && tls_cinematic_globals()->in_progress))
+        main_globals.revert_map || main_globals.reset_map)
     {
         if (status_out && status_cap > 0)
-            game_state_copy_ascii_w("Cannot save during cutscene or transition.", status_out, status_cap);
+            game_state_copy_ascii_w("Cannot save during level transition.", status_out, status_cap);
         return false;
     }
 
+    // Manual saves always snapshot the exact live state unconditionally (even in combat,
+    // airborne, shields down, or mid-cutscene), matching Save & Quit behavior.
+    // Only fall back to the last in-memory checkpoint if every player is already dead.
     unsigned char any_dead = 0, all_dead = 0;
     players_death_status_calculate(&any_dead, &all_dead);
-    bool safe_live = (all_dead == 0) && game_safe_to_save_internal(false);
+    bool can_snapshot_live = (all_dead == 0);
 
-    if (safe_live) {
+    if (can_snapshot_live) {
         s_game_state_header *header = game_state_current_header();
         if (header && game_state_header_valid(header)) {
             s_scenario_game_state *state = &header->scenario.state;
@@ -483,7 +485,7 @@ extern "C" void game_state_backup_before_map_reset(void)
 
     unsigned char any_dead = 0, all_dead = 0;
     players_death_status_calculate(&any_dead, &all_dead);
-    if (all_dead != 0 || !game_safe_to_save_internal(false))
+    if (all_dead != 0)
         return;
 
     s_game_state_header *header = game_state_current_header();
