@@ -353,7 +353,8 @@ target_include_directories(halo3_sdk SYSTEM PRIVATE ${halo3_system_includes})
 
 if(HALO3_PORT_TARGET MATCHES "^(android|macos)$")
   # Desktop builds supply these title-side hooks separately from stage 1.
-  foreach(extra IN ITEMS achievements_exit_flush bot_lobby campaign_bot guide_ingame_ui guide_menu high_hz_interpolation
+  foreach(extra IN ITEMS achievements_exit_flush bot_lobby campaign_bot campaign_saved_games_screen
+      dynamic_splitscreen guide_ingame_ui guide_menu high_hz_interpolation
       invite_lobby mp_bots start_menu_pc_settings ui_mouse)
     target_sources(halo3_sdk PRIVATE "${HALO3_PORT}/app/features/${extra}.cpp")
   endforeach()
